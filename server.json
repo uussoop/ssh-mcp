@@ -1,0 +1,67 @@
+{
+  "$schema": "https://registry.modelcontextprotocol.io/schemas/server.json",
+  "name": "io.github.muchiny/bridge-mcp",
+  "version": "9.0.1",
+  "description": "Secure SSH bridge for AI-powered remote server management. 476 tools across 77 groups for Linux, Windows, Docker, Kubernetes, and more.",
+  "repository": {
+    "url": "https://github.com/muchiny/bridge-mcp",
+    "source": "github"
+  },
+  "license": "MIT",
+  "runtime": "binary",
+  "transport": [
+    "stdio",
+    "streamable-http"
+  ],
+  "mcpVersion": "2026-07-28",
+  "capabilities": {
+    "tools": true,
+    "resources": true,
+    "prompts": true,
+    "sampling": true,
+    "elicitation": true
+  },
+  "packages": [
+    {
+      "registryType": "mcpb",
+      "name": "bridge-mcp",
+      "version": "9.0.1",
+      "url": "https://github.com/muchiny/bridge-mcp/releases/latest",
+      "platforms": [
+        "linux-x64",
+        "linux-arm64",
+        "macos-x64",
+        "macos-arm64",
+        "windows-x64"
+      ]
+    },
+    {
+      "registryType": "oci",
+      "name": "ghcr.io/muchiny/bridge-mcp",
+      "version": "9.0.1"
+    }
+  ],
+  "keywords": [
+    "ssh",
+    "mcp",
+    "devops",
+    "remote",
+    "automation",
+    "linux",
+    "windows",
+    "docker",
+    "kubernetes",
+    "air-gapped"
+  ],
+  "authors": [
+    {
+      "name": "muchiny",
+      "url": "https://github.com/muchiny"
+    }
+  ],
+  "links": {
+    "homepage": "https://github.com/muchiny/bridge-mcp",
+    "documentation": "https://github.com/muchiny/bridge-mcp/blob/main/README.md",
+    "changelog": "https://github.com/muchiny/bridge-mcp/blob/main/CHANGELOG.md"
+  }
+}

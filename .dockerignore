@@ -1,0 +1,15 @@
+target/
+target-*/
+vendor/
+.worktrees/
+.git/
+.github/
+.cargo/
+fuzz/
+tests/
+*.md
+!README.md
+.gitignore
+.rustfmt.toml
+deny.toml
+Makefile

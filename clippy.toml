@@ -1,0 +1,22 @@
+# Clippy configuration
+# https://doc.rust-lang.org/clippy/
+
+# Cognitive complexity threshold
+cognitive-complexity-threshold = 25
+
+# Maximum lines in a function
+too-many-lines-threshold = 100
+
+# Type complexity threshold
+type-complexity-threshold = 250
+
+# Minimum lines for functions considered large
+too-large-for-stack = 200
+
+# unwrap/expect are fine in tests, forbidden in production code
+# (enforced via crate-level #![warn(clippy::unwrap_used, clippy::expect_used)]
+# in src/lib.rs + src/main.rs so tests/, benches/, examples/ stay unaffected)
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true
+allow-panic-in-tests = true
+allow-indexing-slicing-in-tests = true

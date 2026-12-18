@@ -1,0 +1,9 @@
+# Default owner for everything
+* @muchiny
+
+# Security-critical paths require explicit review
+src/security/ @muchiny
+deny.toml @muchiny
+Cargo.toml @muchiny
+Cargo.lock @muchiny
+.github/workflows/ @muchiny

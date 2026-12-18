@@ -1,0 +1,798 @@
+# Bridge MCP Configuration
+# Copy this file to ~/.config/bridge-mcp/config.yaml and adjust to your needs
+
+# =============================================================================
+# HOST DEFINITIONS
+# =============================================================================
+# Define your air-gap hosts here. Each host needs a unique alias.
+
+hosts:
+  # Example: Docker host in air-gap environment
+  airgap-docker:
+    hostname: 192.168.1.100
+    port: 22
+    user: admin
+    description: "Air-gap Docker host with Nexus, ELK, Traefik, Gitea"
+    auth:
+      type: key
+      path: ~/.ssh/id_ed25519
+      # passphrase: "optional-if-key-is-encrypted"
+    # sudo_password: "optional-sudo-password"
+
+  # Example: AWX/Ansible host
+  airgap-awx:
+    hostname: 192.168.1.101
+    port: 22
+    user: ansible
+    description: "AWX server on Alma Linux"
+    auth:
+      type: key
+      path: ~/.ssh/id_ed25519_awx
+    # Ansible tools on this host (it is their control host): the operator,
+    # not the caller, chooses where Ansible connects and with which
+    # configuration. A value a call passes as `inventory` (ssh_ansible_playbook,
+    # _recap, _run_background, _adhoc, _facts, _inventory), as the `user` of
+    # ssh_ansible_adhoc, or as the `working_dir` of ssh_ansible_playbook,
+    # _recap and _run_background must be EQUAL to an entry below (exact string,
+    # case-sensitive, no glob, no ~ or $VAR expansion). A missing section or an
+    # empty list refuses the argument; a call that omits it is unaffected and
+    # uses ansible.cfg. Entries, all lists: no empty value, no control
+    # character, no leading "-", no Jinja. remote_users: valid user names.
+    # working_dirs: absolute, no "." or ".." segment, no trailing "/".
+    # inventories: an entry with "," is a host list (web1,web2,) and holds no
+    # "/"; any other is a path, absolute, no "$", no "~", no "." or ".."
+    # segment, no trailing "/".
+    # List only paths that exist. Do not list a file or directory that the SSH
+    # account or another bridge tool (ssh_file_write...) can write: a
+    # playbook or ansible.cfg a caller can write is still code for Ansible.
+    # These lists do not apply to the bridge sudo/sudo_user parameters (Ansible
+    # then runs as that account) nor to the AWX tools.
+    # ansible:
+    #   inventories:
+    #     - /etc/ansible/hosts
+    #     - /srv/ansible/inventories/prod.ini
+    #   remote_users:
+    #     - deploy
+    #   working_dirs:
+    #     - /srv/ansible/playbooks
+
+  # Example: Bastion/Jump host
+  bastion:
+    hostname: bastion.example.com
+    port: 22
+    user: admin
+    description: "Bastion host for accessing internal network"
+    auth:
+      type: agent
+
+  # Example: Internal server accessible only via bastion
+  internal-db:
+    hostname: 10.0.0.5
+    port: 22
+    user: deploy
+    description: "Production database (via bastion)"
+    proxy_jump: bastion  # Connect through bastion host
+    auth:
+      type: key
+      path: ~/.ssh/id_ed25519
+
+  # Example: Server accessible via SOCKS proxy
+  # Use socks_proxy instead of proxy_jump when SSH access goes through
+  # a SOCKS proxy (corporate networks, VPNs, Tor).
+  # Note: proxy_jump and socks_proxy are mutually exclusive.
+  # behind-proxy:
+  #   hostname: 10.0.0.50
+  #   port: 22
+  #   user: deploy
+  #   description: "Server behind corporate SOCKS proxy"
+  #   socks_proxy:
+  #     hostname: proxy.corp.com
+  #     port: 1080            # default: 1080
+  #     version: socks5       # socks5 (default) or socks4
+  #     # username: optional-user   # SOCKS5 auth (optional)
+  #     # password: optional-pass   # SOCKS5 auth (optional)
+  #   auth:
+  #     type: key
+  #     path: ~/.ssh/id_ed25519
+
+  # Example: Windows Server (with OpenSSH)
+  # os_type: windows enables Windows-specific tools and shell escaping.
+  # Over SSH the default shell for Windows is cmd (OpenSSH's own default);
+  # set shell: powershell if the host's OpenSSH DefaultShell is PowerShell.
+  # The Windows tools quote for PowerShell and run only where shell is
+  # powershell: on a cmd host they are refused.
+  # WinRM and PSRP hosts always run powershell: `shell` is ignored there.
+  # windows-dc:
+  #   hostname: 192.168.1.200
+  #   port: 22
+  #   user: Administrator
+  #   description: "Windows Domain Controller"
+  #   os_type: windows
+  #   shell: powershell  # optional, default over SSH: cmd
+  #   auth:
+  #     type: key
+  #     path: ~/.ssh/id_ed25519
+
+  # Example: Network equipment (switch, router, firewall)
+  # The `network-equipment` tag is REQUIRED for ssh_net_equip_config, and only
+  # for that tool — the read-only ssh_net_equip_show_* tools work without it.
+  # It is a declaration, not a label: ssh_net_equip_config sends its `commands`
+  # text to the host unescaped and with the command whitelist skipped, which is
+  # what a Cisco or Juniper CLI needs (multi-line input, `|`, `!`) and what
+  # would be arbitrary shell execution on a POSIX host. The tag is where you
+  # state that the far end is a device CLI and not a shell. Spelled exactly,
+  # case-sensitively. `sudo` is refused on that tool regardless.
+  # core-switch:
+  #   hostname: 192.168.1.2
+  #   port: 22
+  #   user: netadmin
+  #   description: "Core switch (Cisco IOS)"
+  #   tags: [network-equipment]
+  #   auth:
+  #     type: key
+  #     path: ~/.ssh/id_ed25519
+
+  # Example: Using password authentication (not recommended)
+  # legacy-server:
+  #   hostname: 192.168.1.50
+  #   port: 22
+  #   user: admin
+  #   auth:
+  #     type: password
+  #     password: "your-password-here"
+
+  # Example: Windows Server via WinRM with NTLMv2 (requires --features winrm)
+  # windows-winrm:
+  #   hostname: 192.168.1.200
+  #   port: 5986
+  #   user: Administrator
+  #   description: "Windows DC via WinRM"
+  #   os_type: windows
+  #   protocol: winrm
+  #   auth:
+  #     type: ntlm
+  #     password: "${WIN_PASSWORD}"
+  #     domain: CORP              # optional NTLM domain
+  #   winrm_use_tls: true         # default: auto (true if port=5986)
+  #   winrm_accept_invalid_certs: true  # for self-signed certs (not with type: password)
+
+  # Example: Windows Server via WinRM with Kerberos (requires --features winrm)
+  # windows-kerberos:
+  #   hostname: app01.corp.local
+  #   port: 5985
+  #   user: svc_deploy@CORP.LOCAL
+  #   os_type: windows
+  #   protocol: winrm
+  #   auth:
+  #     type: kerberos
+
+  # Example: Windows Server via PSRP (requires --features psrp)
+  # windows-psrp:
+  #   hostname: 192.168.1.201
+  #   port: 5986
+  #   user: Administrator
+  #   description: "Windows via native PowerShell Remoting"
+  #   os_type: windows
+  #   protocol: psrp
+  #   auth:
+  #     type: ntlm
+  #     password: "${WIN_PASSWORD}"
+  #   winrm_use_tls: true
+
+# =============================================================================
+# SECURITY SETTINGS
+# =============================================================================
+
+security:
+  # Mode: strict | standard (default) | permissive
+  # - strict:     whitelist required for ALL commands (including built-in tools)
+  # - standard:   whitelist required for ssh_exec/ssh_exec_multi/ssh_session_exec only;
+  #               built-in tools (docker, k8s, systemd...) only check blacklist
+  # - permissive: only blacklist checked for all commands
+  mode: standard
+
+  # Whitelist: Commands matching these patterns are ALLOWED (in strict/standard mode)
+  # These are regex patterns - be careful with special characters
+  whitelist:
+    # Docker commands (read-only)
+    - "^docker\\s+(ps|logs|inspect|stats|images|network\\s+ls|volume\\s+ls).*"
+
+    # Kubernetes commands (read-only)
+    - "^kubectl\\s+(get|describe|logs|top).*"
+
+    # Ansible commands
+    - "^ansible-playbook\\s+.*"
+    - "^ansible\\s+.*--list-hosts.*"
+    - "^ansible-inventory.*"
+
+    # System info commands
+    - "^(ls|pwd|whoami|hostname|uname|uptime|df|free|cat|head|tail|grep)\\s*.*"
+    - "^systemctl\\s+(status|list-units|is-active).*"
+
+    # Git commands
+    # The typed git tools (ssh_git_*) build their own command and check the
+    # blacklist only, so this pattern matters for ssh_exec. ssh_git_clone and
+    # ssh_git_pull start with
+    # "unset GIT_SSL_CERT GIT_SSL_KEY GIT_SSL_CERT_PASSWORD_PROTECTED && git ..."
+    # and every ssh_git_* command carries "-c safe.bareRepository=explicit"
+    # after "git" (clone) or "git -C PATH" (the others).
+    - "^(unset GIT_SSL_CERT GIT_SSL_KEY GIT_SSL_CERT_PASSWORD_PROTECTED && )?git\\s+(status|log|branch|remote|diff|pull|clone|checkout).*"
+
+    # File viewing (specific paths)
+    - "^cat\\s+/var/log/.*"
+    - "^cat\\s+/etc/(hosts|resolv.conf|os-release)$"
+
+  # Blacklist: Commands matching these patterns are ALWAYS DENIED
+  # These override whitelist in strict mode and are the only check in permissive mode
+  blacklist:
+    # Destructive filesystem operations
+    # Covers: rm -r, rm -rf, rm -fr, rm --recursive, rm --force
+    - "rm\\s+(-[a-zA-Z]*r|--(recursive|force))"
+    - "mkfs\\."
+    - "dd\\s+if="
+    - ">\\s*/dev/"
+
+    # Dangerous permission changes
+    - "chmod\\s+777"
+    - "chmod\\s+-R\\s+777"
+
+    # Remote code execution attempts
+    - "curl.*\\|.*sh"
+    - "wget.*\\|.*sh"
+    - "curl.*\\|.*bash"
+    - "wget.*\\|.*bash"
+
+    # Dangerous Docker operations
+    - "docker\\s+rm\\s+-f"
+    - "docker\\s+system\\s+prune"
+
+    # Dangerous Kubernetes operations
+    - "kubectl\\s+delete"
+    - "kubectl\\s+drain"
+
+  # Output sanitization settings
+  # By default, ~50 builtin patterns detect secrets (GitHub tokens, AWS keys, etc.)
+  sanitize:
+    # Enable/disable sanitization (default: true)
+    enabled: true
+
+    # Disable specific builtin pattern categories
+    # Available categories: github, gitlab, slack, discord, openai, aws, k3s,
+    # jwt, certificates, kubeconfig, docker, database, ansible, azure, gcp,
+    # hashicorp, generic
+    disable_builtin:
+      # - "gitlab"   # Example: disable GitLab token detection
+      # - "discord"  # Example: disable Discord webhook detection
+
+    # Add custom patterns (processed AFTER builtin patterns)
+    custom_patterns:
+      # Example: custom internal token format
+      # - pattern: "INTERNAL_TOKEN_[A-Z0-9]{32}"
+      #   replacement: "[INTERNAL_TOKEN_REDACTED]"
+      #   description: "Internal service tokens"
+
+      # Example: mask specific API key format
+      # - pattern: "myapp_key_[a-f0-9]{40}"
+      #   replacement: "[MYAPP_KEY_REDACTED]"
+      #   description: "MyApp API keys"
+
+    # --- Entropy-based detection (catches unknown secret formats) ---
+    # Detects high-entropy strings that don't match any known pattern
+    # entropy_detection: true        # Enable/disable (default: true)
+    # entropy_threshold: 4.5         # Shannon entropy bits threshold (default: 4.5)
+    # entropy_min_length: 16         # Min token length to analyze (default: 16). The real
+    #                                # floor is max(this, 2^entropy_threshold) = 23 bytes
+    #                                # at 4.5 (chars, for ASCII tokens): nothing shorter
+    #                                # is ever flagged. Binds only hex tokens, and only
+    #                                # if entropy_hex_threshold is set.
+    # entropy_hex_threshold: 3.1    # Opt-in hex-charset threshold (default: disabled).
+    #                               # Hex caps at 4.0 bits/char so the 4.5 default never
+    #                               # fires on hex. Enabling may redact checksums (md5/sha).
+    # entropy_whitelist: []          # Known safe strings to exclude
+    #   - "my-known-safe-hash-value"
+
+  # Legacy: Additional regex patterns (prefer using sanitize.custom_patterns)
+  # These are combined with builtin patterns for backward compatibility
+  sanitize_patterns: []
+    # - "(?i)password\\s*[=:]\\s*\\S+"
+
+  # Require MCP elicitation/create confirmation for tools annotated
+  # destructive_hint: true (cron_remove, k8s_delete, terraform_apply, …).
+  # When true, the server asks the user to confirm via the client UI before
+  # executing the destructive operation; on decline the call is rejected.
+  # Requires a client that advertises the elicitation capability.
+  #
+  # Default: true (security-first; FIND-022). Set to `false` to opt out and
+  # allow destructive tools to execute without confirmation — NOT RECOMMENDED
+  # in production. A compromised MCP client could otherwise mass-execute
+  # destructive tools without surfacing to a human.
+  #
+  # `serve-http` refuses to start with `false` unless http.oauth.enabled is
+  # true: over HTTP nobody can be asked, and without OAuth nobody is known.
+  require_elicitation_on_destructive: true
+
+# =============================================================================
+# LIMITS AND TIMEOUTS
+# =============================================================================
+
+limits:
+  # Maximum time for a command to complete (seconds)
+  command_timeout_seconds: 60
+
+  # Maximum output size (bytes) - prevents memory issues
+  max_output_bytes: 10485760  # 10MB
+
+  # Maximum concurrent commands
+  max_concurrent_commands: 5
+
+  # SSH connection timeout (seconds)
+  connection_timeout_seconds: 10
+
+  # SSH keepalive interval (seconds)
+  keepalive_interval_seconds: 30
+
+  # Max output characters returned per tool call (default: 40000, 0 = no limit)
+  # Truncated output includes an output_id for paginated retrieval via ssh_output_fetch
+  # max_output_chars: 40000
+
+  # Per-client overrides for max_output_chars, auto-detected from MCP client name.
+  # The first matching entry (case-insensitive) wins.
+  # match_mode controls how name_contains is compared:
+  #   prefix   (default) — name starts with pattern ("claude" matches "claude-code")
+  #   exact    — name equals pattern exactly ("claude-code" matches "Claude-Code")
+  #   contains — name contains pattern anywhere ("claude" matches "not-claude")
+  # client_overrides:
+  #   - name_contains: claude        # Claude Code (Opus 4.6, Sonnet 4.5) — 200K-1M context
+  #     max_output_chars: 80000
+  #   - name_contains: gemini        # Gemini clients — 2M context
+  #     max_output_chars: 200000
+  #   - name_contains: cursor        # Cursor — 128-200K context
+  #     max_output_chars: 50000
+  #   - name_contains: continue      # Continue — 128-200K context
+  #     max_output_chars: 40000
+  #   - name_contains: cline         # Cline — 128-200K context
+  #     max_output_chars: 40000
+  #   - name_contains: my-custom-client  # Example: exact match
+  #     match_mode: exact
+  #     max_output_chars: 60000
+
+  # Content size threshold above which ssh_file_write uses SFTP streaming
+  # instead of shell commands (default: 65536 = 64KB, 0 = always SFTP)
+  # sftp_write_threshold_bytes: 65536
+
+  # How long cached outputs are kept for pagination (seconds)
+  # output_cache_ttl_seconds: 300
+
+  # Max cached outputs in memory
+  # output_cache_max_entries: 100
+
+  # --- Async Tasks (MCP 2026-07-28, `io.modelcontextprotocol/tasks` extension) ---
+  # Maximum number of concurrent async tasks
+  # max_tasks: 50
+
+  # Maximum TTL for tasks in milliseconds (1 hour)
+  # max_task_ttl_ms: 3600000
+
+  # Suggested poll interval for tasks in milliseconds
+  # task_poll_interval_ms: 2000
+
+  # --- Server-to-Client Requests (Elicitation / Sampling) ---
+  # Timeout in seconds for reverse requests sent to the MCP client
+  # client_request_timeout_seconds: 120
+
+  # Maximum tokens for sampling createMessage requests
+  # sampling_max_tokens: 4096
+
+# =============================================================================
+# AUDIT LOGGING
+# =============================================================================
+
+audit:
+  enabled: true
+  # A leading ~ is expanded to your home directory at load time. An absolute
+  # path (e.g. /var/log/bridge-mcp/audit.log) is also fine and avoids any
+  # ambiguity about which user's home is used when the server runs as a
+  # daemon or under systemd — prefer absolute paths for shared/system installs.
+  path: ~/.local/share/bridge-mcp/audit.log
+  max_size_mb: 100
+  retain_days: 30
+
+# =============================================================================
+# 🎥 SESSION RECORDING (v1.5.0)
+# =============================================================================
+# Record SSH sessions for compliance (SOC2, HIPAA, PCI-DSS) with tamper-proof
+# hash-chain integrity. NOTE: recording is NOT a YAML config section — the
+# top-level config schema rejects a `recording:` key (deny_unknown_fields).
+# It is driven at runtime by the `ssh_recording_*` tools (enable the
+# `recording` tool group) and the `MCP_RECORDING_KEY` env var for the
+# hash-chain HMAC. Recordings are written as `.cast` files.
+
+# =============================================================================
+# 🔧 TOOL GROUPS
+# =============================================================================
+# Enable or disable groups of tools to reduce the MCP context sent to the LLM.
+#
+# ⚠️  BREAKING (FIND-024, security audit 2026-05-09):
+# Unlisted groups are now DISABLED by default. The pre-FIND-024 behaviour was
+# "unlisted = enabled", which exposed all 75 groups / 357 handlers out of the
+# box (AD, LDAP, Vault, K8s, AWS, ESXi, Hyper-V, Windows-only tools, ...) to
+# every operator workflow regardless of whether they were needed.
+#
+# The default profile now ships only 8 minimal-and-broadly-useful groups:
+#
+#   core         (ssh_exec / exec_multi / status / health / history / output_fetch)
+#   file_ops     (ssh_file_read / write / chmod / chown / stat / diff / patch / template)
+#   directory    (ssh_ls, ssh_find)
+#   process      (ssh_process_list / kill / top)
+#   monitoring   (ssh_metrics / metrics_multi / tail / disk_usage)
+#   network      (ssh_net_connections / interfaces / routes / ping / traceroute / dns)
+#   systemd      (ssh_service_status / start / stop / restart / enable / disable / logs / list / daemon_reload)
+#   sessions     (ssh_session_create / exec / list / close)
+#
+# Anything else (containers, K8s, AD, LDAP, cloud, ESXi, Hyper-V, Windows-specific,
+# vault, terraform, git, ...) requires explicit opt-in below.
+#
+# To enable a non-default group, list it explicitly with `true`. To disable a
+# group from the default profile, list it with `false`.
+#
+# Examples:
+#   tool_groups:
+#     groups:
+#       docker: true       # opt in to Docker tools
+#       kubernetes: true   # opt in to kubectl + helm
+#       sessions: false    # remove tmux sessions from the default profile
+#
+# Available groups (77 groups, 476 tools — source of truth: .migration-baseline.json):
+#
+#   --- Linux (62 groups) ---
+#   core              - ssh_exec, ssh_exec_multi, ssh_status, ssh_health, ssh_history,
+#                       ssh_output_fetch
+#   file_transfer     - ssh_upload, ssh_download, ssh_sync
+#   file_ops          - ssh_file_read, ssh_file_write, ssh_files_write, ssh_file_chmod,
+#                       ssh_file_chown, ssh_file_stat, ssh_file_diff, ssh_file_patch,
+#                       ssh_file_template
+#   sessions          - ssh_session_create, ssh_session_exec, ssh_session_list, ssh_session_close
+#   directory         - ssh_ls, ssh_find
+#   monitoring        - ssh_metrics, ssh_metrics_multi, ssh_tail, ssh_disk_usage
+#   tunnels           - ssh_tunnel_create, ssh_tunnel_list, ssh_tunnel_close
+#   process           - ssh_process_list, ssh_process_kill, ssh_process_top
+#   network           - ssh_net_connections, ssh_net_interfaces, ssh_net_routes, ssh_net_ping,
+#                       ssh_net_traceroute, ssh_net_dns
+#   systemd           - ssh_service_status, ssh_service_start, ssh_service_stop,
+#                       ssh_service_restart, ssh_service_list, ssh_service_logs,
+#                       ssh_service_enable, ssh_service_disable, ssh_service_daemon_reload
+#   systemd_timers    - ssh_timer_list, ssh_timer_info, ssh_timer_enable, ssh_timer_disable,
+#                       ssh_timer_trigger
+#   firewall          - ssh_firewall_status, ssh_firewall_list, ssh_firewall_allow,
+#                       ssh_firewall_deny
+#   package           - ssh_pkg_list, ssh_pkg_search, ssh_pkg_install, ssh_pkg_update,
+#                       ssh_pkg_remove
+#   cron              - ssh_cron_list, ssh_cron_add, ssh_cron_remove
+#   user_management   - ssh_user_list, ssh_user_info, ssh_user_add, ssh_user_modify,
+#                       ssh_user_delete, ssh_group_list, ssh_group_add, ssh_group_delete
+#   storage           - ssh_storage_lsblk, ssh_storage_df, ssh_storage_mount, ssh_storage_umount,
+#                       ssh_storage_lvm, ssh_storage_fdisk, ssh_storage_fstab
+#   journald          - ssh_journal_query, ssh_journal_follow, ssh_journal_boots,
+#                       ssh_journal_disk_usage
+#   security_modules  - ssh_selinux_status, ssh_selinux_booleans, ssh_apparmor_status,
+#                       ssh_apparmor_profiles, ssh_security_audit
+#   backup            - ssh_backup_create, ssh_backup_list, ssh_backup_restore,
+#                       ssh_backup_snapshot, ssh_backup_verify, ssh_backup_schedule
+#   network_equipment - ssh_net_equip_show_run, ssh_net_equip_show_interfaces,
+#                       ssh_net_equip_show_routes, ssh_net_equip_show_arp,
+#                       ssh_net_equip_show_version, ssh_net_equip_show_vlans,
+#                       ssh_net_equip_config, ssh_net_equip_save
+#   ldap              - ssh_ldap_search, ssh_ldap_user_info, ssh_ldap_group_members,
+#                       ssh_ldap_add, ssh_ldap_modify
+#   database          - ssh_db_query, ssh_db_dump, ssh_db_restore
+#   redis             - ssh_redis_info, ssh_redis_cli, ssh_redis_keys
+#   postgresql        - ssh_postgresql_query, ssh_postgresql_status
+#   mysql             - ssh_mysql_query, ssh_mysql_status
+#   mongodb           - ssh_mongodb_status
+#   docker            - ssh_docker_ps, ssh_docker_logs, ssh_docker_inspect, ssh_docker_exec,
+#                       ssh_docker_compose, ssh_docker_images, ssh_docker_stats,
+#                       ssh_docker_volume_ls, ssh_docker_network_ls,
+#                       ssh_docker_volume_inspect, ssh_docker_network_inspect
+#   podman            - ssh_podman_ps, ssh_podman_logs, ssh_podman_inspect, ssh_podman_exec,
+#                       ssh_podman_images, ssh_podman_compose
+#   cri               - ssh_crictl_ps (CRI container listing via crictl; works when apiserver is down)
+#   k3s               - ssh_k3s_status, ssh_k3s_check_config, ssh_k3s_etcd_snapshot_save/list/restore,
+#                       ssh_k3s_etcd_status, ssh_k3s_ctr_images, ssh_k3s_kubeconfig_get,
+#                       ssh_k3s_config_get, ssh_k3s_upgrade, ssh_k3s_uninstall, ssh_k3s_killall,
+#                       ssh_k3s_cert_rotate
+#   kubernetes        - ssh_k8s_get, ssh_k8s_logs, ssh_k8s_describe, ssh_k8s_apply,
+#                       ssh_k8s_delete, ssh_k8s_rollout, ssh_k8s_scale, ssh_k8s_exec,
+#                       ssh_k8s_top, ssh_helm_list, ssh_helm_status, ssh_helm_upgrade,
+#                       ssh_helm_install, ssh_helm_rollback, ssh_helm_history, ssh_helm_uninstall
+#   esxi              - ssh_esxi_vm_list, ssh_esxi_vm_info, ssh_esxi_vm_power, ssh_esxi_snapshot,
+#                       ssh_esxi_host_info, ssh_esxi_datastore_list, ssh_esxi_network_list
+#   nginx             - ssh_nginx_status, ssh_nginx_test, ssh_nginx_reload, ssh_nginx_list_sites
+#   apache            - ssh_apache_status, ssh_apache_vhosts
+#   letsencrypt       - ssh_letsencrypt_status
+#   ansible           - ssh_ansible_playbook, ssh_ansible_inventory, ssh_ansible_adhoc
+#   terraform         - ssh_terraform_init, ssh_terraform_plan, ssh_terraform_apply,
+#                       ssh_terraform_state, ssh_terraform_output
+#   vault             - ssh_vault_status, ssh_vault_read, ssh_vault_list, ssh_vault_write
+#   git               - ssh_git_status, ssh_git_log, ssh_git_diff, ssh_git_pull, ssh_git_clone,
+#                       ssh_git_branch, ssh_git_checkout
+#   certificates      - ssh_cert_check, ssh_cert_info, ssh_cert_expiry
+#   network_security  - ssh_port_scan, ssh_ssl_audit, ssh_network_capture, ssh_fail2ban_status
+#   compliance        - ssh_cis_benchmark, ssh_stig_check, ssh_compliance_score,
+#                       ssh_compliance_report
+#   security_scan     - ssh_sbom_generate, ssh_vuln_scan, ssh_compliance_check
+#   diagnostics       - ssh_diagnose, ssh_incident_triage, ssh_compare_state
+#   performance       - ssh_perf_trace, ssh_io_trace, ssh_latency_test, ssh_benchmark
+#   container_logs    - ssh_container_log_search, ssh_container_log_stats,
+#                       ssh_container_events, ssh_container_health_history
+#   cron_analysis     - ssh_cron_analyze, ssh_cron_history, ssh_at_jobs
+#   drift             - ssh_env_snapshot, ssh_env_diff, ssh_env_drift
+#   cloud             - ssh_aws_cli, ssh_cloud_metadata, ssh_cloud_tags, ssh_cloud_cost
+#   inventory         - ssh_discover_hosts, ssh_inventory_sync, ssh_host_tags
+#   multicloud        - ssh_multicloud_list, ssh_multicloud_sync, ssh_multicloud_compare
+#   alerting          - ssh_alert_check, ssh_alert_list, ssh_alert_set
+#   capacity          - ssh_capacity_collect, ssh_capacity_trend, ssh_capacity_predict
+#   incident          - ssh_incident_timeline, ssh_incident_correlate
+#   orchestration     - ssh_canary_exec, ssh_rolling_exec, ssh_fleet_diff
+#   runbooks          - ssh_runbook_list, ssh_runbook_execute, ssh_runbook_validate
+#   log_aggregation   - ssh_log_aggregate, ssh_log_search_multi, ssh_log_tail_multi
+#   key_management    - ssh_key_generate, ssh_key_distribute, ssh_key_audit
+#   chatops           - ssh_webhook_send, ssh_notify
+#   templates         - ssh_template_list, ssh_template_show, ssh_template_apply,
+#                       ssh_template_validate, ssh_template_diff
+#   pty               - ssh_pty_exec, ssh_pty_interact, ssh_pty_resize
+#
+#   --- Windows (13 groups) ---
+#   windows_services  - ssh_win_service_status, ssh_win_service_start, ssh_win_service_stop,
+#                       ssh_win_service_restart, ssh_win_service_list, ssh_win_service_enable,
+#                       ssh_win_service_disable, ssh_win_service_config
+#   windows_events    - ssh_win_event_logs, ssh_win_event_query, ssh_win_event_sources,
+#                       ssh_win_event_tail, ssh_win_event_export
+#   active_directory  - ssh_ad_user_list, ssh_ad_user_info, ssh_ad_group_list,
+#                       ssh_ad_group_members, ssh_ad_computer_list, ssh_ad_domain_info
+#   scheduled_tasks   - ssh_schtask_list, ssh_schtask_info, ssh_schtask_run,
+#                       ssh_schtask_enable, ssh_schtask_disable
+#   windows_firewall  - ssh_win_firewall_status, ssh_win_firewall_list, ssh_win_firewall_allow,
+#                       ssh_win_firewall_deny, ssh_win_firewall_remove
+#   iis               - ssh_iis_status, ssh_iis_list_sites, ssh_iis_list_pools,
+#                       ssh_iis_start, ssh_iis_stop, ssh_iis_restart
+#   windows_updates   - ssh_win_update_list, ssh_win_update_history, ssh_win_update_install,
+#                       ssh_win_update_search, ssh_win_update_reboot
+#   windows_perf      - ssh_win_perf_cpu, ssh_win_perf_memory, ssh_win_perf_disk,
+#                       ssh_win_perf_network, ssh_win_perf_overview, ssh_win_disk_usage
+#   hyperv            - ssh_hyperv_vm_list, ssh_hyperv_vm_info, ssh_hyperv_vm_start,
+#                       ssh_hyperv_vm_stop, ssh_hyperv_snapshot_list, ssh_hyperv_snapshot_create,
+#                       ssh_hyperv_host_info, ssh_hyperv_switch_list
+#   windows_registry  - ssh_reg_query, ssh_reg_set, ssh_reg_list, ssh_reg_export, ssh_reg_delete
+#   windows_features  - ssh_win_feature_list, ssh_win_feature_info, ssh_win_feature_install,
+#                       ssh_win_feature_remove
+#   windows_network   - ssh_win_net_adapters, ssh_win_net_ip, ssh_win_net_routes,
+#                       ssh_win_net_connections, ssh_win_net_ping, ssh_win_net_dns
+#   windows_process   - ssh_win_process_list, ssh_win_process_info, ssh_win_process_kill,
+#                       ssh_win_process_top, ssh_win_process_by_name
+#
+#   --- Cross-platform (2 groups) ---
+#   config            - ssh_config_get, ssh_config_set
+#   recording         - ssh_recording_start, ssh_recording_stop, ssh_recording_list,
+#                       ssh_recording_replay, ssh_recording_verify
+
+tool_groups:
+  # FIND-024: empty map -> default profile (the 8 groups listed in the doc
+  # block above: core, file_ops, directory, process, monitoring, network,
+  # systemd, sessions). Add `groupname: true` to OPT IN to a non-default
+  # group; `groupname: false` to OPT OUT of a default-profile group.
+  #
+  # Enable only what a host actually runs — a smaller surface is safer and
+  # loads fewer tool schemas. Example ready-to-use profiles:
+  #
+  #   # A K3s / single-node Kubernetes host (e.g. a Raspberry Pi):
+  #   groups:
+  #     cri: true            # crictl — works even when the apiserver is down
+  #     k3s: true            # k3s lifecycle: etcd snapshots, status, ctr images
+  #     kubernetes: true     # kubectl + helm
+  #     journald: true       # systemd journal queries
+  #     storage: true        # df/lsblk/mounts
+  #     certificates: true   # TLS cert inspection
+  #
+  #   # A Docker host:
+  #   groups:
+  #     docker: true
+  #     container_logs: true
+  #     package: true
+  groups: {}
+    # --- Default-profile groups (already enabled — uncomment with `false` to OPT OUT) ---
+    # core: false              # ⚠️ removes ssh_exec — every diagnostic command depends on it
+    # file_ops: false          # Disable file read/write/chmod/diff/patch/template
+    # directory: false         # Disable directory listing and file search
+    # process: false           # Disable process management
+    # monitoring: false        # Disable metrics and tail tools
+    # network: false           # Disable network diagnostics
+    # systemd: false           # Disable systemd service management
+    # sessions: false          # Disable persistent shell sessions
+    #
+    # --- Opt-in groups (currently DISABLED — uncomment with `true` to OPT IN) ---
+    # --- Linux ---
+    # file_transfer: true      # Enable SFTP upload/download/sync
+    # tunnels: true            # Enable SSH port forwarding tunnels
+    # systemd_timers: true     # Enable systemd timer management
+    # firewall: true           # Enable firewall management
+    # package: true            # Enable package management
+    # cron: true               # Enable cron job management
+    # user_management: true    # Enable user/group management
+    # storage: true            # Enable storage/LVM/mount tools
+    # journald: true           # Enable journald log queries
+    # security_modules: true   # Enable SELinux/AppArmor tools
+    # backup: true             # Enable backup tools
+    # network_equipment: true  # Enable network switch/router tools
+    # ldap: true               # Enable LDAP directory tools
+    # database: true           # Enable generic database tools
+    # redis: true              # Enable Redis tools
+    # postgresql: true         # Enable PostgreSQL tools
+    # mysql: true              # Enable MySQL tools
+    # mongodb: true            # Enable MongoDB tools
+    # docker: true             # Enable Docker tools
+    # podman: true             # Enable Podman tools
+    # cri: true                # Enable crictl/CRI debug tools (K3s embedded containerd)
+    # k3s: true                # Enable k3s lifecycle tools (etcd-snapshot, check-config, ctr, kubeconfig)
+    # kubernetes: true         # Enable kubectl/helm tools
+    # esxi: true               # Enable VMware ESXi tools
+    # nginx: true              # Enable Nginx tools
+    # apache: true             # Enable Apache HTTPD tools
+    # letsencrypt: true        # Enable Let's Encrypt tools
+    # ansible: true            # Enable Ansible tools
+    # terraform: true          # Enable Terraform IaC tools
+    # vault: true              # Enable HashiCorp Vault tools
+    # git: true                # Enable Git repository tools
+    # certificates: true       # Enable TLS certificate tools
+    # network_security: true   # Enable port scan/SSL audit/fail2ban
+    # compliance: true         # Enable CIS/STIG benchmark tools
+    # security_scan: true      # Enable SBOM & vulnerability scanning
+    # diagnostics: true        # Enable intelligent diagnostics
+    # performance: true        # Enable performance profiling tools
+    # container_logs: true     # Enable container log analysis
+    # cron_analysis: true      # Enable cron conflict analysis
+    # drift: true              # Enable environment drift detection
+    # cloud: true              # Enable AWS CLI/cloud metadata tools
+    # inventory: true          # Enable host discovery/CMDB sync
+    # multicloud: true         # Enable multi-cloud resource tools
+    # alerting: true           # Enable alert monitoring tools
+    # capacity: true           # Enable capacity forecasting tools
+    # incident: true           # Enable incident response tools
+    # orchestration: true      # Enable multi-host orchestration
+    # runbooks: true           # Enable runbook engine tools
+    # log_aggregation: true    # Enable cross-host log tools
+    # key_management: true     # Enable SSH key management tools
+    # chatops: true            # Enable webhook/Slack notification tools
+    # templates: true          # Enable config template tools
+    # pty: true                # Enable interactive PTY tools
+    # awx: true                # Enable AWX REST API tools
+    # --- Windows ---
+    # windows_services: true   # Enable Windows service management
+    # windows_events: true     # Enable Windows Event Log tools
+    # active_directory: true   # Enable Active Directory tools
+    # scheduled_tasks: true    # Enable Windows Scheduled Tasks
+    # windows_firewall: true   # Enable Windows Firewall tools
+    # iis: true                # Enable IIS web server tools
+    # windows_updates: true    # Enable Windows Update tools
+    # windows_perf: true       # Enable Windows Performance Counter tools
+    # hyperv: true             # Enable Hyper-V virtual machine tools
+    # windows_registry: true   # Enable Windows Registry tools
+    # windows_features: true   # Enable Windows Features tools
+    # windows_network: true    # Enable Windows Network tools
+    # windows_process: true    # Enable Windows Process tools
+    # --- Cross-platform ---
+    # config: true             # Enable runtime config tools
+    # recording: true          # Enable session recording tools
+
+  # tools/list exposure mode (default: full).
+  #   full        — every enabled tool with its complete schema (~2K chars/tool;
+  #                 ~140K tokens for 280 tools — fine for clients that lazy-load
+  #                 schemas, heavy for clients that inject them all into context).
+  #   progressive — only the 3 discovery meta-tools + mcp_call_tool are listed;
+  #                 the model discovers tools on demand and calls them through
+  #                 mcp_call_tool. Recommended for Claude Desktop / big tool sets.
+  # listing: progressive
+
+# =============================================================================
+# OBSERVABILITY (feature = "otel")
+# =============================================================================
+# The bridge always exposes Prometheus-style counters via src/metrics.rs
+# (tool calls, SSH connections, token consumption). With the optional `otel`
+# feature compiled in, it can ALSO export distributed traces to any OTLP/gRPC
+# collector (Jaeger, Tempo, Grafana Agent, OTel Collector...).
+#
+# Spans emitted:
+#   - mcp.tool.execute         fields: tool, host, exit_code, bytes_out,
+#                                      duration_ms
+#   - ssh.connect              fields: host, port, duration_ms
+#   - ssh.connect_via_jump     fields: host, jump, port, duration_ms
+#   - ssh.pool.get             fields: host, has_jump, from_cache, duration_ms
+#
+# Environment variables read at startup (not YAML — kept in env so the same
+# config file works across staging/prod with different collectors):
+#
+#   OTEL_EXPORTER_OTLP_ENDPOINT   OTLP/gRPC endpoint (e.g. http://localhost:4317)
+#                                 When unset, OTLP export is disabled even if
+#                                 the `otel` feature is compiled in.
+#   OTEL_SERVICE_NAME             Service name in spans (default: bridge-mcp)
+#   RUST_LOG                      tracing-subscriber filter (default: info)
+#
+# Build with:
+#   cargo build --release --features "cli,otel"
+#
+# Quick local smoke test:
+#   docker run -d --name jaeger -p 16686:16686 -p 4317:4317 \
+#     -e COLLECTOR_OTLP_ENABLED=true jaegertracing/all-in-one:latest
+#   OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4317 \
+#     ./target/release/bridge-mcp tool ssh_status
+#   # → open http://localhost:16686 and search service "bridge-mcp"
+
+# =============================================================================
+# HTTP TRANSPORT (Streamable HTTP, MCP 2026-07-28)
+# =============================================================================
+# Optional. Enables `bridge-mcp serve-http`. Required only when running
+# the bridge as a remote MCP server; stdio mode does not need this section.
+#
+# OAuth: when oauth.enabled = true, EITHER static_keys OR jwks_uri MUST be
+# configured. The server fails closed at boot otherwise (FIND-006).
+#
+# JWKS HTTP fetching is not yet wired — configure static_keys for now.
+#
+# security.require_elicitation_on_destructive: false is refused at start
+# unless oauth.enabled is true: destructive tools would run unconfirmed for
+# any caller that reaches the bind address.
+#
+# RETIRED in 3.0.0 — `session_timeout_seconds` and `max_sessions` are now
+# REJECTED at load, not ignored. The HTTP transport became stateless and the
+# `Mcp-Session-Id` lifecycle they governed no longer exists, so neither key
+# ever capped anything again. Remove them from your config; the server will
+# name whichever one it finds and say why. To bound concurrent work use
+# `limits.max_concurrent_commands`, and for per-request duration
+# `limits.command_timeout_seconds`. Note `sessions.max_sessions`, further up
+# this file, is a DIFFERENT setting and still governs the SSH connection pool.
+#
+# http:
+#   bind: "127.0.0.1:3000"
+#   max_body_size: 1048576       # 1 MiB
+#   # DNS-rebinding protection. An `Origin` header must be one of these; a
+#   # request with no `Origin` (any client that is not a browser) must name
+#   # the host of one of these in `Host`. Default: localhost, 127.0.0.1 and
+#   # [::1], http and https, any port. Setting the key REPLACES that default.
+#   # Behind a reverse proxy, have it forward the original `Host` (nginx:
+#   # `proxy_set_header Host $host`) and list the public origin here.
+#   allowed_origins:
+#     - "https://app.example.com"
+#   oauth:
+#     enabled: true
+#     issuer: "https://auth.example.com"
+#     audience: "bridge-mcp"
+#     clientId: "bridge-mcp"
+#     requiredScopes: ["mcp:tools:execute"]
+#     # Static keys are loaded once at boot and addressed by JWT `kid`.
+#     # Use this when your IdP exposes long-lived signing keys you can copy
+#     # in. Prefer jwksUri (once wired) for IdPs that rotate keys.
+#     staticKeys:
+#       - kid: "kid-2026-q2"
+#         publicKeyPem: |
+#           -----BEGIN PUBLIC KEY-----
+#           MIIB...
+#           -----END PUBLIC KEY-----
+#     # jwksUri: "https://auth.example.com/.well-known/jwks.json"
+
+# =============================================================================
+# SSH CONFIG AUTO-DISCOVERY
+# =============================================================================
+# Automatically discover hosts from your ~/.ssh/config file.
+# Enabled by default to reduce time-to-first-command.
+# Discovered hosts are merged with YAML-defined hosts (YAML takes precedence).
+# Discovered hosts use AcceptNew host key verification by default.
+
+ssh_config:
+  # FIND-023 (audit 2026-05-09): default is `false`. Discovery exposes the
+  # operator's full personal SSH inventory (often >> the YAML-declared
+  # production set) to MCP clients via the bridge's host-listing surfaces.
+  # Set to `true` to opt in to time-to-first-command convenience.
+  enabled: false
+  # path: ~/.ssh/config   # Default path
+  # exclude:              # Host aliases to skip
+  #   - personal-server
+  #   - old-host

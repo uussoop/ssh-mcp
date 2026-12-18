@@ -1,0 +1,1980 @@
+use std::collections::HashMap;
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+/// Error code used for a request cancelled by the client.
+///
+/// Borrowed from LSP's `RequestCancelled`; see
+/// [`refusals::cancelled`](super::refusals::cancelled).
+pub const CANCELLED_ERROR_CODE: i32 = -32800;
+
+// ============================================================================
+// MCP Protocol Types
+// ============================================================================
+
+/// What a client says of itself in the `_meta` of a request
+/// (`io.modelcontextprotocol/clientInfo`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ClientInfo {
+    pub name: String,
+    // `version` is metadata we log, not something we validate: a client
+    // that omits it is still named.
+    #[serde(default)]
+    pub version: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ServerCapabilities {
+    pub tools: Option<ToolsCapability>,
+    pub prompts: Option<PromptsCapability>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub resources: Option<ResourcesCapability>,
+    /// Completions capability (argument auto-completion).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub completions: Option<CompletionsCapability>,
+    /// Logging capability: `notifications/message`, and nothing else.
+    ///
+    /// It did mean "`logging/setLevel` + `notifications/message`". 2026-07-28
+    /// deleted `logging/setLevel` — the minimum level rides on each request's
+    /// `_meta["io.modelcontextprotocol/logLevel"]` instead of being latched
+    /// onto a connection — and this server answers that method `-32601`. The
+    /// doc described a method the code refuses.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub logging: Option<LoggingCapability>,
+    /// MCP Extensions (2025-11-25+). Map of extension URI to settings.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub extensions: Option<HashMap<String, Value>>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ToolsCapability {
+    pub list_changed: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PromptsCapability {
+    pub list_changed: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ServerInfo {
+    pub name: String,
+    pub version: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub website_url: Option<String>,
+    /// Optional icons for client display (SEP-973).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub icons: Option<Vec<Icon>>,
+    /// Vendor-namespaced build provenance, keyed by [`BUILD_META_KEY`].
+    /// Puts the compiled-from revision on the wire so a stale deployment is
+    /// visible to a client, not only to whoever ran `make verify-install`.
+    /// `#[serde(rename)]` is required: `rename_all = "camelCase"` would emit
+    /// `meta`, and the spec field is `_meta`.
+    #[serde(rename = "_meta", skip_serializing_if = "Option::is_none")]
+    pub meta: Option<Value>,
+}
+
+/// Icon metadata (SEP-973). Used by `Tool`, `Resource`, `Prompt`, and
+/// `Implementation` to advertise visual affordances.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Icon {
+    /// URI to the icon — `https?://` URL or `data:` URI with base64 image.
+    pub src: String,
+    /// MIME type override (e.g. `"image/png"`, `"image/svg+xml"`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mime_type: Option<String>,
+    /// Sizes in `WxH` format (e.g. `["48x48", "96x96"]`) or `["any"]` for
+    /// scalable formats. Per spec this is an array, not a single string.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sizes: Option<Vec<String>>,
+    /// Designed-for theme: `"light"` or `"dark"`. Omit when theme-agnostic.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub theme: Option<String>,
+}
+
+/// MCP Tool Definition
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Tool {
+    pub name: String,
+    pub description: String,
+    pub input_schema: Value,
+    /// Behavioral hints for MCP clients (MCP 2025-03-26+).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub annotations: Option<ToolAnnotations>,
+    /// Structured output schema for the tool's return value (MCP 2025-06-18+).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub output_schema: Option<Value>,
+    /// Visual affordances for client UIs (SEP-973).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub icons: Option<Vec<Icon>>,
+    /// Client-specific metadata hints (e.g., `anthropic/maxResultSizeChars`).
+    #[serde(rename = "_meta", skip_serializing_if = "Option::is_none")]
+    pub meta: Option<Value>,
+}
+
+/// MCP Tools List Response
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ToolsListResult {
+    /// `ttlMs` + `cacheScope`, REQUIRED on this result by 2026-07-28.
+    #[serde(flatten)]
+    pub cache: CacheHints,
+    pub tools: Vec<Tool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next_cursor: Option<String>,
+}
+
+/// MCP Tool Call Parameters
+#[derive(Debug, Clone, Deserialize)]
+pub struct ToolCallParams {
+    pub name: String,
+    #[serde(default)]
+    pub arguments: Option<Value>,
+    /// Client-provided metadata (e.g., `progressToken` for progress notifications).
+    #[serde(rename = "_meta", default)]
+    pub meta: Option<ToolCallMeta>,
+    /// MRTR: the client's answers to a previous `InputRequiredResult`, keyed by
+    /// the identifiers the server assigned in `inputRequests`.
+    ///
+    /// A SIBLING of `_meta` on `params`, not a member of it. The reference
+    /// client lifts exactly `["inputResponses", "requestState"]` off `params`,
+    /// and the published request-params shape declares both there.
+    ///
+    /// Renamed explicitly: this struct carries no `rename_all`, so without the
+    /// attribute serde would look for `input_responses` and silently find
+    /// nothing — the retry would parse fine and arrive with no answers, which
+    /// reads as "the client did not confirm".
+    #[serde(rename = "inputResponses", default)]
+    pub input_responses: Option<serde_json::Map<String, Value>>,
+    /// MRTR: the opaque state the server issued, echoed back verbatim.
+    #[serde(rename = "requestState", default)]
+    pub request_state: Option<String>,
+}
+
+/// Client-provided metadata for tool calls.
+#[derive(Debug, Clone, Deserialize)]
+pub struct ToolCallMeta {
+    /// Token for sending progress notifications back to the client.
+    #[serde(rename = "progressToken")]
+    pub progress_token: Option<Value>,
+    /// Per-request minimum log level for `notifications/message`
+    /// (MCP 2026-07-28). Replaces the connection-scoped
+    /// `logging/setLevel` method, which Modern deleted.
+    ///
+    /// Absent means NO log notification for the request: *"The server
+    /// **MUST NOT** emit `notifications/message` for a request that does not
+    /// include this field"* (2026-07-28, server/utilities/logging). There is
+    /// no default level.
+    // The key of the reserved `_meta` keys table (2026-07-28, basic): a serde
+    // attribute takes a literal, and `request_meta::keys::LOG_LEVEL` is
+    // pinned to this spelling by `tool_call_meta_reads_the_log_level_key`.
+    #[serde(rename = "io.modelcontextprotocol/logLevel", default)]
+    pub logging_level: Option<LogLevel>,
+}
+
+// Contract types re-exported from ports (canonical location: crate::ports::protocol)
+pub use crate::ports::protocol::{
+    AppAction, AppContent, EmbeddedResource, TaskInfo, TaskStatus, ToolAnnotations, ToolCallResult,
+    ToolContent,
+};
+
+// ============================================================================
+// MCP Prompts Types
+// ============================================================================
+
+pub use crate::ports::protocol::{PromptArgument, PromptContent, PromptMessage};
+
+/// MCP Prompt Definition
+#[derive(Debug, Clone, Serialize)]
+pub struct PromptDefinition {
+    pub name: String,
+    pub description: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub arguments: Vec<PromptArgument>,
+}
+
+/// MCP Prompts List Response
+#[derive(Debug, Clone, Serialize)]
+pub struct PromptsListResult {
+    /// `ttlMs` + `cacheScope`, REQUIRED on this result by 2026-07-28.
+    #[serde(flatten)]
+    pub cache: CacheHints,
+    pub prompts: Vec<PromptDefinition>,
+}
+
+/// MCP Prompts Get Parameters
+#[derive(Debug, Clone, Deserialize)]
+pub struct PromptsGetParams {
+    pub name: String,
+    #[serde(default)]
+    pub arguments: std::collections::HashMap<String, String>,
+}
+
+// PromptMessage, PromptContent, PromptArgument re-exported above
+
+/// MCP Prompts Get Response
+#[derive(Debug, Clone, Serialize)]
+pub struct PromptsGetResult {
+    pub messages: Vec<PromptMessage>,
+}
+
+// ============================================================================
+// MCP Resources Types
+// ============================================================================
+
+pub use crate::ports::protocol::{ResourceContent, ResourceDefinition};
+
+/// MCP Resources List Response
+#[derive(Debug, Clone, Serialize)]
+pub struct ResourcesListResult {
+    /// `ttlMs` + `cacheScope`, REQUIRED on this result by 2026-07-28.
+    #[serde(flatten)]
+    pub cache: CacheHints,
+    pub resources: Vec<ResourceDefinition>,
+}
+
+/// MCP Resources Read Parameters
+#[derive(Debug, Clone, Deserialize)]
+pub struct ResourcesReadParams {
+    pub uri: String,
+}
+
+/// MCP Resources Read Response
+#[derive(Debug, Clone, Serialize)]
+pub struct ResourcesReadResult {
+    /// `ttlMs` + `cacheScope`, REQUIRED on this result by 2026-07-28.
+    /// [`CacheHints::LIVE_REMOTE`]: this is host payload, not capability
+    /// metadata.
+    #[serde(flatten)]
+    pub cache: CacheHints,
+    pub contents: Vec<ResourceContent>,
+}
+
+/// MCP Resources Capability
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResourcesCapability {
+    pub subscribe: bool,
+    pub list_changed: bool,
+}
+
+/// MCP Resource Template (returned by resources/templates/list)
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResourceTemplate {
+    pub uri_template: String,
+    pub name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mime_type: Option<String>,
+}
+
+/// MCP Resource Templates List Response
+///
+/// Typed rather than a bare `json!` so the cache hints 2026-07-28 REQUIRES on
+/// this result cannot be forgotten on one of the two return paths.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResourceTemplatesListResult {
+    /// `ttlMs` + `cacheScope`, REQUIRED on this result by 2026-07-28.
+    #[serde(flatten)]
+    pub cache: CacheHints,
+    pub resource_templates: Vec<ResourceTemplate>,
+}
+
+// ============================================================================
+// MCP Tasks Types (MCP 2025-11-25+, experimental)
+// ============================================================================
+
+// TaskStatus and TaskInfo re-exported from ports::protocol above.
+
+/// Modern (2026-07-28) discriminator telling a client which *shape* of result
+/// it is holding — NOT how far along the work is.
+///
+/// PROVENANCE: the core union is
+/// `"complete" | "input_required" | "task" | string`. Two MUSTs bound the two
+/// variants spelled here:
+///
+/// - "Servers **MUST** set `resultType` to `"task"` when returning a
+///   `CreateTaskResult` so that clients can distinguish it from a standard
+///   result. Servers **MUST NOT** set `resultType` to `"task"` on result types
+///   other than `CreateTaskResult`."
+/// - On a `tasks/get` response: "The `resultType` field **MUST** be set to
+///   `"complete"` on this object as it is the standard result shape for the
+///   `tasks/get` request."
+///
+/// A pre-3.0.0 draft of this enum carried a `Working` variant, reasoning that
+/// it should "reuse the spelling `TaskStatus::Working` already puts on the
+/// wire". That was the mistake this doc-comment exists to prevent: `"working"`
+/// is a `TaskStatus` and never a `ResultType`. The two are orthogonal axes —
+/// every `tasks/get` answer carries `resultType: "complete"`, including one
+/// reporting `status: "working"`.
+///
+/// `input_required` IS spelled here now. It was omitted on the reasoning that
+/// "bridge-mcp never enters that state", which stopped being true when the
+/// destructive-confirmation gate moved to Multi Round-Trip Requests: an
+/// `InputRequiredResult` is exactly how the server asks for that confirmation.
+///
+/// `Serialize` only, on purpose: this server emits `resultType` and never
+/// parses one. Adding `Deserialize` would need a catch-all variant, and
+/// serde's `#[serde(other)]` is not available on a plain externally-tagged
+/// enum.
+/// `snake_case`, not `camelCase`. The wire values are `"complete"`, `"task"` and
+/// `"input_required"`; the first two are identical under either convention,
+/// which is why `camelCase` stood here unchallenged and would have emitted
+/// `"inputRequired"` the moment a third variant existed. A client seeing that
+/// MUST treat it as invalid — *"A `resultType` of any value unrecognized by
+/// the client MUST be considered invalid"* — so the bug would have surfaced as
+/// every confirmation being rejected, not as a cosmetic difference.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ResultType {
+    /// The standard result shape. Carried by every `tasks/get` answer
+    /// whatever the task's status, and by the `tasks/cancel` /`tasks/update`
+    /// acks.
+    Complete,
+    /// A task handle returned in lieu of a standard result. Legal on
+    /// `CreateTaskResult` and nowhere else.
+    Task,
+    /// More input is needed before the request can be completed. Legal on
+    /// `prompts/get`, `resources/read` and `tools/call`, and *"Servers MUST NOT
+    /// send `InputRequiredResult` responses on any other client requests."*
+    InputRequired,
+}
+
+/// One flat struct covering `CreateTaskResult` and `GetTaskResult`.
+///
+/// Both are `Result & Task` / `Result & DetailedTask` in 2026-07-28, so one
+/// type serves both; only `result_type` and which payload field is populated
+/// distinguish them. This replaces the pre-3.0.0 `CreateTaskResult`, whose
+/// nested `result.task` object was the 2025-11-25 shape.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DetailedTask {
+    /// [`ResultType::Task`] on the handle returned in lieu of a tool result;
+    /// [`ResultType::Complete`] on every `tasks/get` snapshot. Not optional
+    /// and never skipped: the spec makes the discriminator a MUST on both,
+    /// and an omitted `resultType` is exactly what a client cannot
+    /// distinguish from a standard `CallToolResult`.
+    pub result_type: ResultType,
+
+    /// The seven `Task` fields, FLATTENED to the root of the result.
+    ///
+    /// `Result & Task` is flat in 2026-07-28 — `taskId`, `status`, `ttlMs`
+    /// and the rest sit directly on `result`, with no enclosing `task`
+    /// object. 2025-11-25 nested them; this is the exact reversal.
+    ///
+    /// The flatten is what lets the domain keep an unpolluted [`TaskInfo`]
+    /// while the wire stays flat. Note that `#[serde(flatten)]` is
+    /// incompatible with `deny_unknown_fields` — harmless here, since this
+    /// type is `Serialize`-only.
+    #[serde(flatten)]
+    pub task: TaskInfo,
+
+    /// Present iff `status == Completed`: the original `ToolCallResult`,
+    /// including ones carrying `isError: true`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub result: Option<Value>,
+
+    /// Present iff `status == Failed`: a JSON-RPC error object. Protocol
+    /// faults only — a tool that ran and failed is `Completed`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<Value>,
+
+    /// Present iff `status == InputRequired`. bridge-mcp never enters that
+    /// state, so this is always `None`; the field exists so the shape is
+    /// complete.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub input_requests: Option<Value>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(rename = "_meta")]
+    pub meta: Option<Value>,
+}
+
+impl DetailedTask {
+    /// The handle returned in lieu of a tool result: `resultType: "task"`,
+    /// no payload (the task has not produced one yet).
+    #[must_use]
+    pub fn handle(task: TaskInfo) -> Self {
+        Self {
+            result_type: ResultType::Task,
+            task,
+            result: None,
+            error: None,
+            input_requests: None,
+            meta: None,
+        }
+    }
+
+    /// A `tasks/get` snapshot: `resultType: "complete"` whatever the status,
+    /// because a snapshot IS the standard result shape for that method.
+    #[must_use]
+    pub fn snapshot(task: TaskInfo) -> Self {
+        Self {
+            result_type: ResultType::Complete,
+            task,
+            result: None,
+            error: None,
+            input_requests: None,
+            meta: None,
+        }
+    }
+
+    /// Attach the completed task's `ToolCallResult`.
+    #[must_use]
+    pub fn with_result(mut self, result: Value) -> Self {
+        self.result = Some(result);
+        self
+    }
+
+    /// Attach the failed task's JSON-RPC error object.
+    #[must_use]
+    pub fn with_error(mut self, error: Value) -> Self {
+        self.error = Some(error);
+        self
+    }
+}
+
+/// Parameters for `tasks/get`.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskGetParams {
+    pub task_id: String,
+}
+
+/// Parameters for `tasks/update`.
+///
+/// `inputResponses` is accepted and then ignored — see `handle_tasks_update`
+/// for why that is conformant here. It is typed as a raw `Value` rather than
+/// a map of `InputResponse`, because parsing a union this server can never
+/// have asked for would be modelling a state it cannot enter.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskUpdateParams {
+    pub task_id: String,
+    #[serde(default)]
+    pub input_responses: Option<Value>,
+}
+
+/// Parameters for `tasks/cancel`.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskCancelParams {
+    pub task_id: String,
+}
+
+// ============================================================================
+// MCP Completions Types
+// ============================================================================
+
+/// Completions capability for `ServerCapabilities`.
+#[derive(Debug, Clone, Serialize)]
+pub struct CompletionsCapability {}
+
+/// Reference type for completion requests (tagged by `"type"` field).
+#[derive(Debug, Clone, Deserialize)]
+#[serde(tag = "type")]
+pub enum CompletionRef {
+    /// Auto-complete a prompt argument.
+    #[serde(rename = "ref/prompt")]
+    Prompt { name: String },
+    /// Auto-complete a resource argument.
+    #[serde(rename = "ref/resource")]
+    Resource { uri: String },
+}
+
+/// Parameters for `completions/complete`.
+#[derive(Debug, Clone, Deserialize)]
+pub struct CompletionsCompleteParams {
+    /// The prompt or resource being completed.
+    #[serde(rename = "ref")]
+    pub reference: CompletionRef,
+    /// The argument being typed.
+    pub argument: CompletionArgument,
+}
+
+/// A single argument being auto-completed.
+#[derive(Debug, Clone, Deserialize)]
+pub struct CompletionArgument {
+    /// Argument name (e.g. `"host"`).
+    pub name: String,
+    /// Prefix typed so far (e.g. `"web"`).
+    pub value: String,
+}
+
+/// Response for `completions/complete`.
+#[derive(Debug, Clone, Serialize)]
+pub struct CompletionsCompleteResult {
+    pub completion: CompletionResult,
+}
+
+/// The completion values returned to the client.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CompletionResult {
+    pub values: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub total: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub has_more: Option<bool>,
+}
+
+// ============================================================================
+// MCP Logging Types
+// ============================================================================
+
+/// Logging capability for `ServerCapabilities`.
+#[derive(Debug, Clone, Serialize)]
+pub struct LoggingCapability {}
+
+/// MCP log levels ordered by severity (lowest to highest).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LogLevel {
+    Debug = 0,
+    Info = 1,
+    Notice = 2,
+    Warning = 3,
+    Error = 4,
+    Critical = 5,
+    Alert = 6,
+    Emergency = 7,
+}
+
+impl LogLevel {
+    /// Numeric severity (0 = debug, 7 = emergency).
+    #[must_use]
+    #[expect(
+        clippy::as_conversions,
+        reason = "a fieldless enum to the discriminant it declares, 0 to 7: the language has no other conversion for it"
+    )]
+    pub fn severity(self) -> u8 {
+        self as u8
+    }
+}
+
+// ============================================================================
+// MCP Elicitation Types
+// ============================================================================
+
+/// Parameters for `elicitation/create` (server → client request).
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ElicitationCreateParams {
+    /// Which `ElicitRequest` variant this is.
+    ///
+    /// The published request params are a union discriminated by `mode`, and
+    /// the spec's own MRTR example carries `"mode": "form"` explicitly. It was
+    /// absent here, so every request this server built was missing the
+    /// discriminator its own union needs.
+    pub mode: ElicitationMode,
+    pub message: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub requested_schema: Option<Value>,
+    /// SEP-1036 URL mode: client opens browser. Required when
+    /// [`ElicitationMode::Url`], and meaningless otherwise.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+}
+
+/// The `ElicitRequest` variant discriminator.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ElicitationMode {
+    /// Ask for structured input against `requestedSchema`.
+    Form,
+    /// Send the user to a URL.
+    Url,
+}
+
+/// A result saying the request cannot finish until the client supplies more.
+///
+/// *"Servers MUST include at least one of `inputRequests` or `requestState` in
+/// every `InputRequiredResult` response."* Both are `Option` because either may
+/// be omitted individually; [`InputRequiredResult::new`] is the constructor
+/// that enforces the "at least one" part, so no call site can build an empty
+/// one by accident. The reference client rejects that shape by name.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InputRequiredResult {
+    /// Always [`ResultType::InputRequired`].
+    pub result_type: ResultType,
+    /// Server-assigned keys to `ElicitRequest` / `CreateMessageRequest` /
+    /// `ListRootsRequest` objects. *"keys are server assigned identifiers and
+    /// MUST be unique within the scope of the request"* — a `Map` gives that
+    /// for free.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub input_requests: Option<serde_json::Map<String, Value>>,
+    /// Opaque to the client: *"Clients MUST NOT inspect, parse, modify, or make
+    /// any assumptions about its contents."*
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub request_state: Option<String>,
+}
+
+impl InputRequiredResult {
+    /// Build a result carrying one server-to-client request and the state
+    /// needed to recognise the retry.
+    #[must_use]
+    pub fn new(key: &str, request: Value, request_state: String) -> Self {
+        let mut requests = serde_json::Map::new();
+        requests.insert(key.to_string(), request);
+        Self::with_requests(requests, request_state)
+    }
+
+    /// Build a result carrying SEVERAL server-to-client requests at once.
+    ///
+    /// The spec's own example carries two, and asking for everything the
+    /// request needs in one result is what the error-handling section pushes
+    /// toward: challenging incrementally "forces multiple authorization
+    /// round-trips for a single operation". A confirmation and a `roots/list`
+    /// wanted by the same call travel together.
+    #[must_use]
+    pub fn with_requests(
+        input_requests: serde_json::Map<String, Value>,
+        request_state: String,
+    ) -> Self {
+        Self {
+            result_type: ResultType::InputRequired,
+            input_requests: Some(input_requests),
+            request_state: Some(request_state),
+        }
+    }
+}
+
+/// Response from client for `elicitation/create`.
+#[derive(Debug, Clone, Deserialize)]
+pub struct ElicitationCreateResult {
+    /// `"accept"`, `"decline"`, or `"cancel"`.
+    pub action: String,
+    #[serde(default)]
+    pub content: Option<Value>,
+}
+
+// ============================================================================
+// MCP Sampling Types (with Tools, SEP-1577)
+// ============================================================================
+
+/// Parameters for `sampling/createMessage` (server → client request).
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SamplingCreateMessageParams {
+    pub messages: Vec<SamplingMessage>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model_preferences: Option<ModelPreferences>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub system_prompt: Option<String>,
+    /// `"none"`, `"thisServer"`, or `"allServers"`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub include_context: Option<String>,
+    pub max_tokens: u32,
+    /// Tool definitions for tool-use in sampling (SEP-1577).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tools: Option<Vec<SamplingTool>>,
+}
+
+/// A message in a sampling request.
+#[derive(Debug, Clone, Serialize)]
+pub struct SamplingMessage {
+    pub role: String,
+    pub content: SamplingContent,
+}
+
+/// Build a `CreateMessageRequest` for an `inputRequests` entry.
+///
+/// Shaped as the `{method, params}` pair MRTR puts in the map, not sent: *"the
+/// server ... does not send its own JSON-RPC request. It returns an
+/// `InputRequiredResult` containing `inputRequests`."*
+///
+/// The instruction goes in `systemPrompt` and the data in a single user
+/// message, which is the split the thirteen `summarize=true` handlers already
+/// used when this was a blocking call.
+///
+/// Returns a `Value` rather than a typed request because `inputRequests` values
+/// are a union of three request types and the map holds them side by side.
+#[must_use]
+pub fn sampling_request(prompt: &str, content: &str, max_tokens: u32) -> Value {
+    let params = SamplingCreateMessageParams {
+        messages: vec![SamplingMessage {
+            role: "user".to_string(),
+            content: SamplingContent::Text {
+                text: content.to_string(),
+            },
+        }],
+        model_preferences: None,
+        system_prompt: Some(prompt.to_string()),
+        include_context: None,
+        max_tokens,
+        tools: None,
+    };
+    serde_json::json!({
+        "method": "sampling/createMessage",
+        "params": serde_json::to_value(&params).unwrap_or_else(|_| serde_json::json!({})),
+    })
+}
+
+/// The text of a `CreateMessageResult` the client returned.
+///
+/// `None` when the answer is not a text result — a client may legitimately
+/// return other content types, and there is nothing to append then.
+#[must_use]
+pub fn sampling_answer_text(answer: &Value) -> Option<&str> {
+    answer.get("content")?.get("text")?.as_str()
+}
+
+/// Content of a sampling message.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "lowercase")]
+pub enum SamplingContent {
+    Text { text: String },
+}
+
+/// Model preferences for sampling.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelPreferences {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hints: Option<Vec<ModelHint>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cost_priority: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub speed_priority: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub intelligence_priority: Option<f64>,
+}
+
+/// A model hint for sampling preferences.
+#[derive(Debug, Clone, Serialize)]
+pub struct ModelHint {
+    pub name: String,
+}
+
+/// A tool definition for sampling with tools (SEP-1577).
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SamplingTool {
+    pub name: String,
+    pub description: String,
+    pub input_schema: Value,
+}
+
+/// Response from client for `sampling/createMessage`.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SamplingCreateMessageResult {
+    pub role: String,
+    pub content: SamplingContent,
+    pub model: String,
+    #[serde(default)]
+    pub stop_reason: Option<String>,
+}
+
+// ============================================================================
+// MCP Extensions
+// ============================================================================
+
+/// Params of a `notifications/tasks` notification: a full `DetailedTask`.
+///
+/// "Each notification carries a complete `DetailedTask` for the current
+/// status, identical to what `tasks/get` would have returned at that moment."
+/// The narrative spec renders these params as a bare `Task`; `schema.ts` —
+/// which declares itself the source of truth — says `DetailedTask`, and the
+/// prose agrees. The payload is what makes the notification worth having: a
+/// client that subscribes never has to poll for the result.
+///
+/// This is NOT [`DetailedTask`], and the difference is one field:
+/// `resultType` discriminates a RESULT, and a notification is not a result.
+/// The spec's own literal notification carries no such key, and
+/// [`DetailedTask::result_type`] is deliberately non-optional so that every
+/// `tasks/get` answer must carry one. Reusing it here would have forced that
+/// field to become skippable — weakening a MUST on the response path to serve
+/// the notification path.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskNotificationParams {
+    /// The seven `Task` fields, flattened to the root of `params`.
+    #[serde(flatten)]
+    pub task: TaskInfo,
+    /// Present iff `status == Completed`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub result: Option<Value>,
+    /// Present iff `status == Failed`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<Value>,
+}
+
+impl TaskNotificationParams {
+    /// Route `payload` to the field the task's status calls for.
+    ///
+    /// The routing lives here, once, because it is a MUST that both emission
+    /// sites and `tasks/get` have to agree on: a completed task carries
+    /// `result`, a failed one carries `error`, and a non-terminal one carries
+    /// neither. Duplicating the match at each call site is how the two drift.
+    #[must_use]
+    pub fn new(task: TaskInfo, payload: Option<Value>) -> Self {
+        let (result, error) = match task.status {
+            TaskStatus::Completed => (payload, None),
+            TaskStatus::Failed => (None, payload),
+            // `working` and `input_required` have no payload yet; `cancelled`
+            // never gets one — `CancelledTask` extends `Task` with no result.
+            TaskStatus::Working | TaskStatus::InputRequired | TaskStatus::Cancelled => (None, None),
+        };
+        Self {
+            task,
+            result,
+            error,
+        }
+    }
+}
+
+/// Well-known extension URIs advertised by this server.
+pub mod extensions {
+    /// Tasks extension (standard MCP).
+    pub const TASKS: &str = "io.modelcontextprotocol/tasks";
+    /// Output pagination extension (custom).
+    pub const OUTPUT_PAGINATION: &str = "com.bridge-mcp/output-pagination";
+    /// Multi-host execution extension (custom).
+    pub const MULTI_HOST: &str = "com.bridge-mcp/multi-host";
+}
+
+// ============================================================================
+// MCP Roots Types
+// ============================================================================
+
+/// A root entry returned by `roots/list`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RootEntry {
+    pub uri: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+}
+
+/// Response for `roots/list`.
+#[derive(Debug, Clone, Deserialize)]
+pub struct RootsListResult {
+    pub roots: Vec<RootEntry>,
+}
+
+// ============================================================================
+// MCP Protocol Version
+// ============================================================================
+
+/// The single MCP revision this server speaks ("Modern", 2026-07-28).
+pub const PROTOCOL_VERSION: &str = "2026-07-28";
+/// Every revision this server accepts, most-preferred first.
+///
+/// Modern-only by design (3.0.0). This slice is also the `data.supported`
+/// payload of `-32022 UnsupportedProtocolVersionError`, and of the `-32601`
+/// returned to Legacy clients that still send `initialize`
+/// ([`refusals::initialize_removed`](super::refusals::initialize_removed)).
+pub const SUPPORTED_PROTOCOL_VERSIONS: &[&str] = &["2026-07-28"];
+
+/// How long a client may cache a `server/discover` result, in milliseconds.
+///
+/// One hour, matching the spec's own example.
+///
+/// Normative wording is on `/specification/2026-07-28/server/utilities/caching`:
+/// `ttlMs` is *"a hint from the server indicating how long, in milliseconds, the
+/// client MAY consider the result fresh"*, with semantics analogous to HTTP
+/// `Cache-Control: max-age`. It is **not** a MUST-not-exceed bound on the
+/// server's data — the server MAY change the underlying data before it expires;
+/// the value only tells a client how long it can reasonably skip re-fetching.
+///
+/// Servers MUST provide a value `>= 0`, and MUST include caching hints on any
+/// `resultType: "complete"` result. `0` means immediately stale; an absent value
+/// makes clients assume `0`. Both are why this is a plain `u64` constant rather
+/// than an `Option` — a Modern server always sends one.
+pub const DISCOVER_TTL_MS: u64 = 3_600_000;
+
+/// Discriminator on a `server/discover` result.
+///
+/// The spec enum has exactly two named variants at 2026-07-28 —
+/// `"complete"` and `"input_required"` — over a `| string` extension point that
+/// is deliberate, not an omission. Servers implementing this revision MUST
+/// include the field; a client receiving a result without one MUST treat it as
+/// `"complete"`.
+///
+/// Only `Complete` is modelled: `input_required` announces that the server needs
+/// something from the client first (auth, elicitation) or is load-shedding, and
+/// carries `inputRequests`/`requestState`. This server computes the whole
+/// discovery payload synchronously from local config, so it has nothing to ask
+/// for. Note such results are also explicitly *not* cacheable and carry no
+/// `ttlMs`/`cacheScope`, which is why `DiscoverResult` can keep both non-`Option`.
+#[derive(Debug, Clone, Copy, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum DiscoverResultType {
+    Complete,
+}
+
+/// Cache scope of a `server/discover` result.
+///
+/// Borrowed from HTTP `Cache-Control` semantics: `public` means the result may
+/// be cached and replayed to *any* caller.
+///
+/// The spec enum is closed and has exactly two values
+/// (`/specification/2026-07-28/server/utilities/caching`, where all `ttlMs` and
+/// `cacheScope` normativity lives — not the discover page):
+///
+/// - `"public"` — the response contains no user-specific data; any client,
+///   shared gateway or caching proxy MAY store it and serve it to any user.
+///   Appropriate for tool/prompt/resource-template lists that are identical
+///   for all users.
+/// - `"private"` — the response contains data not meant to be shared between
+///   callers. Caches MUST NOT be shared across authorization contexts.
+///
+/// `Public` is honest for a capability surface for exactly one reason:
+/// bridge-mcp has no per-caller authorization. Tool-group enablement is
+/// process-wide (`config.tool_groups`), and `rbac.enabled: true` is rejected at
+/// config load (`src/config/loader.rs:226`) because nothing in the request path
+/// enforces it. 2026-07-28 also requires list endpoints not to vary per
+/// connection, so a uniform answer is the conformant shape, not a shortcut.
+/// `tools/list`, `prompts/list`, `resources/list` and
+/// `resources/templates/list` are `Public` on this basis.
+///
+/// `server/discover` is `Private` DESPITE that precondition holding for it too
+/// — its `capabilities` and tool inventory are just as uniform as the list
+/// endpoints above. What is NOT uniform is `instructions`: its LIMITS line
+/// states `effective_max_output_chars(client_name)`, a per-client override
+/// (the built-in Tier 1 override alone doubles the base limit for Claude
+/// clients). A `Public` result stating one caller's limit could be replayed
+/// by an intermediary to a caller entitled to a different one — RBAC being
+/// dead does not make this uniform, because this varies from a plain
+/// per-client config lookup that exists independently of RBAC ever shipping.
+/// See `handle_discover` in `src/mcp/server.rs`.
+///
+/// `Private` also covers a second, unrelated case: `resources/read` does not
+/// return capability metadata, it returns payload — `log://` file contents,
+/// `history://recent` command history, `file://` reads off the remote host.
+/// Whether or not two callers are authorized identically, announcing to every
+/// intermediary that a shell history "may be cached and served to any user" is
+/// a claim this server has no business making. Capability lists that are
+/// genuinely uniform are `Public`; read payloads and per-caller-varying
+/// results are `Private`.
+///
+/// The caching page is explicit that this flag is not itself a control:
+/// *"Servers MUST be aware that responses with a `"public"` `cacheScope` may be
+/// shared between callers even if the Result is coming from an authenticated
+/// endpoint. […] MUST apply appropriate per-primitive access controls, and MUST
+/// NOT rely on `cacheScope` alone to prevent unauthorized access."*
+///
+/// So if RBAC ever gains a request-path enforcement point, `Public` becomes an
+/// information leak on the REMAINING `Public` methods above — one caller's
+/// cached capability list replayed to another — and each would need to move to
+/// `Private` too. The tripwire test
+/// `test_cache_scope_is_private_for_two_independent_reasons` in
+/// `src/mcp/server.rs` pins both `server/discover`'s existing reason (the
+/// per-client LIMITS line, checked by actually diffing two payloads) and the
+/// still-live RBAC precondition (checked by behavior) together.
+#[derive(Debug, Clone, Copy, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum CacheScope {
+    Public,
+    Private,
+}
+
+/// The caching hints 2026-07-28 REQUIRES on every cacheable result.
+///
+/// Six methods declare them, and the published result schemas make both fields
+/// mandatory — not `optional` — on each: `server/discover`, `tools/list`,
+/// `prompts/list`, `resources/list`, `resources/templates/list` and
+/// `resources/read`. `tools/call`, `prompts/get` and `completion/complete` do
+/// NOT declare them, so they must not carry them.
+///
+/// Until this type existed only `server/discover` sent the pair, and the other
+/// five were rejected outright by a conforming client. That is not a soft
+/// failure: the reference client answers `tools/list` with a schema error and
+/// the session ends up connected with zero tools.
+///
+/// Flattened into each result struct so the two fields sit at the root of
+/// `result`, where the schema puts them.
+#[derive(Debug, Clone, Copy, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CacheHints {
+    pub ttl_ms: u64,
+    pub cache_scope: CacheScope,
+}
+
+impl CacheHints {
+    /// Hints for a list derived from process-wide config.
+    ///
+    /// The tool, prompt, resource and template lists change only when the
+    /// config is reloaded, which is the same lifetime as the `server/discover`
+    /// payload built from that config — hence the shared TTL.
+    ///
+    /// One hour is defensible even though notifications are opt-in in this
+    /// revision: a client that never sent `subscriptions/listen` gets no
+    /// `listChanged` invalidation, so the TTL is its ONLY bound on staleness.
+    /// An hour is the spec's own example value and the ceiling this server is
+    /// willing to assert for a config that a human edits.
+    pub const CONFIG_DERIVED: Self = Self {
+        ttl_ms: DISCOVER_TTL_MS,
+        cache_scope: CacheScope::Public,
+    };
+
+    /// Hints for a payload read live off a remote host.
+    ///
+    /// `ttl_ms: 0` — *"`0` means immediately stale"*. This is the honest value
+    /// and not a placeholder: bridge-mcp has no change feed for the remote host
+    /// (which is why `notifications/resources/updated` polls remote-backed
+    /// schemes on a 30 s timer and emits a "poll again" hint rather than a real
+    /// change event). Any positive TTL would assert a freshness window this
+    /// server cannot observe.
+    ///
+    /// [`CacheScope::Private`] because the payload is host data — logs, command
+    /// history, file contents — not capability metadata. See the enum docs.
+    pub const LIVE_REMOTE: Self = Self {
+        ttl_ms: 0,
+        cache_scope: CacheScope::Private,
+    };
+}
+
+/// `result._meta` of a `server/discover` response.
+///
+/// In 2026-07-28 `serverInfo` is no longer a top-level sibling of
+/// `capabilities`; it lives here, under the reserved reverse-DNS key. The key
+/// string is spelled exactly once, in the `serde(rename)` below.
+#[derive(Debug, Clone, Serialize)]
+pub struct DiscoverMeta {
+    #[serde(rename = "io.modelcontextprotocol/serverInfo")]
+    pub server_info: ServerInfo,
+}
+
+/// Result of `server/discover` (MCP 2026-07-28).
+///
+/// Field order below matches the spec's own example.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DiscoverResult {
+    pub result_type: DiscoverResultType,
+    pub supported_versions: Vec<String>,
+    pub capabilities: ServerCapabilities,
+    #[serde(rename = "_meta", skip_serializing_if = "Option::is_none")]
+    pub meta: Option<DiscoverMeta>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub instructions: Option<String>,
+    pub ttl_ms: u64,
+    pub cache_scope: CacheScope,
+}
+
+pub const SERVER_NAME: &str = "bridge-mcp";
+pub const SERVER_VERSION: &str = env!("CARGO_PKG_VERSION");
+/// Git revision this binary was compiled from: 12 hex chars, optionally
+/// suffixed `-dirty`, or `unknown` when built outside a git checkout.
+/// Emitted by `build.rs`. This is the only thing that distinguishes two
+/// builds of the same `CARGO_PKG_VERSION`.
+pub const BUILD_REV: &str = env!("BRIDGE_MCP_BUILD_REV");
+/// Vendor-namespaced `_meta` key carrying build provenance in `serverInfo`.
+/// Matches the reverse-DNS package name in `server.json`.
+pub const BUILD_META_KEY: &str = "io.github.muchiny/build";
+/// Vendor-namespaced `_meta` key carrying the **remote** command's exit code
+/// on a `tools/call` result.
+///
+/// Same owned prefix as [`BUILD_META_KEY`] (the reverse-DNS name in
+/// `server.json`), never `io.modelcontextprotocol/`, which the spec reserves
+/// (reserved prefixes are those whose second label is `modelcontextprotocol`
+/// or `mcp`). The value is a JSON integer.
+///
+/// It exists because `ToolCallResult::remote_exit_code` is `#[serde(skip)]`:
+/// the result body must not grow a field (it would enter every
+/// `outputSchema`), but a client reading the result off the wire — the
+/// daemon-forwarding CLI path — still needs the fact. `_meta` is the spec's
+/// extension point for exactly that. Producer
+/// ([`tool_result_value`]) and consumer (`crate::cli::runner`) both read this
+/// constant; do not repeat the literal.
+pub const REMOTE_EXIT_CODE_META_KEY: &str = "io.github.muchiny/remote-exit-code";
+
+/// Serialize a tool result for the wire, adding the one thing `serde` skips.
+///
+/// Identical to `serde_json::to_value(result)` except that a result carrying
+/// `remote_exit_code` also carries it as
+/// `_meta[`[`REMOTE_EXIT_CODE_META_KEY`]`]`. Every site that answers a
+/// `tools/call` with a finished result goes through here, so the fact cannot
+/// be dropped by one path that forgot.
+///
+/// # Errors
+/// Propagates the `serde_json` serialization failure.
+pub fn tool_result_value(result: &ToolCallResult) -> serde_json::Result<Value> {
+    let mut value = serde_json::to_value(result)?;
+    if let (Some(code), Value::Object(map)) = (result.remote_exit_code, &mut value) {
+        let meta = map
+            .entry("_meta")
+            .or_insert_with(|| Value::Object(serde_json::Map::new()));
+        if let Value::Object(meta) = meta {
+            meta.insert(REMOTE_EXIT_CODE_META_KEY.to_string(), Value::from(code));
+        }
+    }
+    Ok(value)
+}
+
+/// URL of the server icon advertised in `ServerInfo` (SEP-973). Points at the
+/// committed `dxt/icon.svg`, served raw from GitHub `main`.
+///
+/// The org is `muchiny`, matching `Cargo.toml`, `server.json` and
+/// `serverInfo.websiteUrl`. `muchini` is the maintainer's unix username and
+/// resolves to nothing on GitHub; `scripts/check-github-org.sh` fails CI if
+/// the two spellings ever diverge again (G-27, audit 2026-08-19).
+pub const SERVER_ICON_URL: &str =
+    "https://raw.githubusercontent.com/muchiny/bridge-mcp/main/dxt/icon.svg";
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    // ============== MCP Types Serialization Tests ==============
+
+    #[test]
+    fn test_tool_call_result_text() {
+        let result = ToolCallResult::text("Command output here");
+        assert_eq!(result.content.len(), 1);
+        assert!(result.is_error.is_none());
+    }
+
+    #[test]
+    fn test_tool_call_result_error() {
+        let result = ToolCallResult::error("Command failed");
+        assert_eq!(result.is_error, Some(true));
+    }
+
+    #[test]
+    fn test_prompt_message_user() {
+        let msg = PromptMessage::user("Check the system health");
+        assert_eq!(msg.role, "user");
+        assert_eq!(msg.content.content_type, "text");
+    }
+
+    #[test]
+    fn test_prompt_message_assistant() {
+        let msg = PromptMessage::assistant("Here is the result");
+        assert_eq!(msg.role, "assistant");
+    }
+
+    #[test]
+    fn test_tool_definition_serialization() {
+        let tool = Tool {
+            name: "ssh-exec".to_string(),
+            description: "Execute command".to_string(),
+            input_schema: json!({"type": "object"}),
+            annotations: None,
+            output_schema: None,
+            icons: None,
+            meta: None,
+        };
+        let json = serde_json::to_string(&tool).unwrap();
+        assert!(json.contains("inputSchema"));
+        // annotations: None should be omitted
+        assert!(!json.contains("annotations"));
+        // `execution` is not omitted, it is GONE: MCP 2026-07-28 removed
+        // per-tool task gating entirely. Kept as a tripwire against its
+        // return, since a re-added `Option` field would serialize the moment
+        // anything populated it.
+        assert!(!json.contains("execution"));
+        // icons: None should be omitted
+        assert!(!json.contains("\"icons\""));
+        // meta: None should be omitted
+        assert!(!json.contains("_meta"));
+    }
+
+    #[test]
+    fn test_resource_definition_serialization() {
+        let resource = ResourceDefinition {
+            uri: "ssh://host/path".to_string(),
+            name: "Remote File".to_string(),
+            description: Some("A file on remote host".to_string()),
+            mime_type: Some("text/plain".to_string()),
+        };
+        let json = serde_json::to_string(&resource).unwrap();
+        assert!(json.contains("mimeType"));
+    }
+
+    #[test]
+    fn test_prompts_get_params_deserialization() {
+        let json = json!({
+            "name": "system-health",
+            "arguments": {"host": "server1"}
+        });
+        let params: PromptsGetParams = serde_json::from_value(json).unwrap();
+        assert_eq!(params.name, "system-health");
+        assert_eq!(params.arguments.get("host"), Some(&"server1".to_string()));
+    }
+
+    // ============== Constants Tests ==============
+
+    #[test]
+    fn test_protocol_version_format() {
+        // Protocol version should be a date in YYYY-MM-DD format
+        assert_eq!(PROTOCOL_VERSION.len(), 10);
+        assert!(PROTOCOL_VERSION.contains('-'));
+    }
+
+    #[test]
+    fn test_server_name_not_empty() {
+        assert_ne!(SERVER_NAME, "");
+    }
+
+    #[test]
+    fn test_server_version_is_semver() {
+        // Version should contain at least one dot (e.g., "0.1.0")
+        assert!(SERVER_VERSION.contains('.'));
+    }
+
+    /// bridge-mcp 3.0.0 speaks MCP 2026-07-28 ("Modern") and nothing else.
+    ///
+    /// The 2025-11-25 / 2025-06-18 / 2024-11-05 ("Legacy") revisions were
+    /// dropped deliberately: there is no dual-era maintenance period. The one
+    /// remnant of Legacy is the `initialize` arm that answers `-32601` with
+    /// this very list (see `refusals::initialize_removed`), because a
+    /// Legacy client cannot fall forward on its own.
+    #[test]
+    fn test_supported_protocol_versions_is_modern_only() {
+        assert_eq!(PROTOCOL_VERSION, "2026-07-28");
+        assert_eq!(
+            SUPPORTED_PROTOCOL_VERSIONS.len(),
+            1,
+            "3.0.0 is Modern-only; adding a Legacy revision here re-opens \
+             dual-era maintenance"
+        );
+        assert_eq!(SUPPORTED_PROTOCOL_VERSIONS[0], "2026-07-28");
+        assert_eq!(SUPPORTED_PROTOCOL_VERSIONS[0], PROTOCOL_VERSION);
+        for v in SUPPORTED_PROTOCOL_VERSIONS {
+            assert_eq!(v.len(), 10, "Version {v} is not YYYY-MM-DD format");
+        }
+    }
+
+    #[test]
+    fn test_server_info_with_optional_fields() {
+        let info = ServerInfo {
+            name: "test".to_string(),
+            version: "1.0.0".to_string(),
+            description: Some("A test server".to_string()),
+            website_url: Some("https://example.com".to_string()),
+            icons: None,
+            meta: None,
+        };
+        let json = serde_json::to_string(&info).unwrap();
+        assert!(json.contains("\"description\""));
+        assert!(json.contains("\"websiteUrl\"")); // camelCase
+        assert!(!json.contains("website_url")); // NOT snake_case
+    }
+
+    #[test]
+    fn test_server_info_omits_none_fields() {
+        let info = ServerInfo {
+            name: "test".to_string(),
+            version: "1.0.0".to_string(),
+            description: None,
+            website_url: None,
+            icons: None,
+            meta: None,
+        };
+        let json = serde_json::to_string(&info).unwrap();
+        assert!(!json.contains("description"));
+        assert!(!json.contains("websiteUrl"));
+    }
+
+    // ============== Icon Tests (SEP-973) ==============
+
+    #[test]
+    fn test_icon_full_serialization_camel_case() {
+        let icon = Icon {
+            src: "https://example.com/icon.png".to_string(),
+            mime_type: Some("image/png".to_string()),
+            sizes: Some(vec!["48x48".to_string(), "96x96".to_string()]),
+            theme: Some("dark".to_string()),
+        };
+        let json = serde_json::to_value(&icon).unwrap();
+        assert_eq!(json["src"], "https://example.com/icon.png");
+        assert_eq!(json["mimeType"], "image/png");
+        assert!(json["sizes"].is_array());
+        assert_eq!(json["sizes"][0], "48x48");
+        assert_eq!(json["theme"], "dark");
+        assert!(json.get("mime_type").is_none());
+    }
+
+    #[test]
+    fn test_icon_minimal_omits_optional_fields() {
+        let icon = Icon {
+            src: "data:image/svg+xml;base64,PHN2Zy8+".to_string(),
+            mime_type: None,
+            sizes: None,
+            theme: None,
+        };
+        let json = serde_json::to_string(&icon).unwrap();
+        assert!(json.contains("\"src\""));
+        assert!(!json.contains("mimeType"));
+        assert!(!json.contains("sizes"));
+        assert!(!json.contains("theme"));
+    }
+
+    #[test]
+    fn test_tool_with_icons_serialization() {
+        let tool = Tool {
+            name: "ssh_docker_ps".to_string(),
+            description: "List containers".to_string(),
+            input_schema: json!({"type": "object"}),
+            annotations: None,
+            output_schema: None,
+            icons: Some(vec![Icon {
+                src: "https://example.com/docker.svg".to_string(),
+                mime_type: Some("image/svg+xml".to_string()),
+                sizes: Some(vec!["any".to_string()]),
+                theme: None,
+            }]),
+            meta: None,
+        };
+        let json = serde_json::to_value(&tool).unwrap();
+        assert!(json["icons"].is_array());
+        assert_eq!(json["icons"][0]["src"], "https://example.com/docker.svg");
+        assert_eq!(json["icons"][0]["sizes"][0], "any");
+    }
+
+    #[test]
+    fn test_server_info_with_icons() {
+        let info = ServerInfo {
+            name: "test".to_string(),
+            version: "1.0.0".to_string(),
+            description: None,
+            website_url: None,
+            icons: Some(vec![Icon {
+                src: "https://example.com/server-icon.png".to_string(),
+                mime_type: None,
+                sizes: None,
+                theme: None,
+            }]),
+            meta: None,
+        };
+        let json = serde_json::to_value(&info).unwrap();
+        assert!(json["icons"].is_array());
+        assert_eq!(
+            json["icons"][0]["src"],
+            "https://example.com/server-icon.png"
+        );
+    }
+
+    #[test]
+    fn test_server_icon_url_is_https_svg() {
+        assert!(
+            SERVER_ICON_URL.starts_with("https://"),
+            "server icon must be an https URL: {SERVER_ICON_URL}"
+        );
+        assert!(
+            std::path::Path::new(SERVER_ICON_URL)
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("svg")),
+            "server icon should be an SVG: {SERVER_ICON_URL}"
+        );
+    }
+
+    /// G-27 (audit 2026-08-19): `serverInfo.icons[0].src` pointed at the
+    /// `muchini` org — a hard 404 — while `serverInfo.websiteUrl`
+    /// (src/mcp/server.rs) used `muchiny`, which resolves. The 1.19.0
+    /// CHANGELOG entry records an earlier sweep of this exact typo that missed
+    /// the constant. (Referenced by release, not line number — it has moved.)
+    #[test]
+    fn test_server_icon_url_uses_the_canonical_github_org() {
+        assert!(
+            SERVER_ICON_URL.starts_with("https://raw.githubusercontent.com/muchiny/bridge-mcp/"),
+            "icon URL must live under the muchiny org, got: {SERVER_ICON_URL}"
+        );
+        assert!(
+            !SERVER_ICON_URL.contains("muchini"),
+            "muchini is a unix username, not the GitHub org: {SERVER_ICON_URL}"
+        );
+    }
+
+    // ============== Tool Annotations Tests ==============
+
+    #[test]
+    fn test_tool_with_annotations_serialization() {
+        let tool = Tool {
+            name: "ssh_docker_ps".to_string(),
+            description: "List containers".to_string(),
+            input_schema: json!({"type": "object"}),
+            annotations: Some(ToolAnnotations::read_only("List Docker Containers")),
+            output_schema: None,
+            icons: None,
+            meta: None,
+        };
+        let json = serde_json::to_string(&tool).unwrap();
+        assert!(json.contains("\"annotations\""));
+        assert!(json.contains("\"readOnlyHint\":true"));
+        assert!(json.contains("\"destructiveHint\":false"));
+        assert!(json.contains("\"title\":\"List Docker Containers\""));
+    }
+
+    #[test]
+    fn test_tool_without_annotations_omits_field() {
+        let tool = Tool {
+            name: "test".to_string(),
+            description: "test".to_string(),
+            input_schema: json!({"type": "object"}),
+            annotations: None,
+            output_schema: None,
+            icons: None,
+            meta: None,
+        };
+        let json = serde_json::to_string(&tool).unwrap();
+        assert!(!json.contains("annotations"));
+    }
+
+    #[test]
+    fn test_annotations_camel_case_serialization() {
+        let ann = ToolAnnotations::mutating("Test Tool");
+        let json = serde_json::to_string(&ann).unwrap();
+        assert!(json.contains("readOnlyHint"));
+        assert!(json.contains("destructiveHint"));
+        assert!(json.contains("idempotentHint"));
+        assert!(json.contains("openWorldHint"));
+        // Should NOT contain snake_case
+        assert!(!json.contains("read_only_hint"));
+    }
+
+    #[test]
+    fn test_tool_call_result_structured_content_omitted_when_none() {
+        let result = ToolCallResult::text("output");
+        let json = serde_json::to_string(&result).unwrap();
+        assert!(!json.contains("structuredContent"));
+    }
+
+    #[test]
+    fn test_tool_call_result_with_structured_content() {
+        let result = ToolCallResult {
+            content: vec![ToolContent::Text {
+                text: "ok".to_string(),
+            }],
+            is_error: None,
+            structured_content: Some(json!({"status": "running", "uptime": 3600})),
+            remote_exit_code: None,
+        };
+        let json = serde_json::to_string(&result).unwrap();
+        assert!(json.contains("structuredContent"));
+        assert!(json.contains("\"status\":\"running\""));
+    }
+
+    #[test]
+    fn test_tool_content_image_serialization() {
+        let content = ToolContent::Image {
+            data: "base64data".to_string(),
+            mime_type: "image/png".to_string(),
+        };
+        let json = serde_json::to_string(&content).unwrap();
+        assert!(json.contains("\"type\":\"image\""));
+        assert!(json.contains("\"mimeType\":\"image/png\""));
+        assert!(json.contains("\"data\":\"base64data\""));
+    }
+
+    #[test]
+    fn test_tool_content_audio_serialization() {
+        let content = ToolContent::Audio {
+            data: "audiodata".to_string(),
+            mime_type: "audio/wav".to_string(),
+        };
+        let json = serde_json::to_string(&content).unwrap();
+        assert!(json.contains("\"type\":\"audio\""));
+        assert!(json.contains("\"mimeType\":\"audio/wav\""));
+    }
+
+    #[test]
+    fn test_tool_content_resource_serialization() {
+        let content = ToolContent::Resource {
+            resource: EmbeddedResource {
+                uri: "data://result.json".to_string(),
+                mime_type: Some("application/json".to_string()),
+                text: Some("{\"key\": \"value\"}".to_string()),
+                blob: None,
+            },
+        };
+        let json = serde_json::to_string(&content).unwrap();
+        assert!(json.contains("\"type\":\"resource\""));
+        assert!(json.contains("\"uri\":\"data://result.json\""));
+        assert!(json.contains("\"mimeType\":\"application/json\""));
+        // blob: None should be omitted
+        assert!(!json.contains("blob"));
+    }
+
+    #[test]
+    fn test_annotations_read_only_constructor() {
+        let ann = ToolAnnotations::read_only("Test");
+        assert_eq!(ann.read_only_hint, Some(true));
+        assert_eq!(ann.destructive_hint, Some(false));
+        assert_eq!(ann.idempotent_hint, Some(true));
+        assert!(!ann.is_empty());
+    }
+
+    #[test]
+    fn test_annotations_destructive_constructor() {
+        let ann = ToolAnnotations::destructive("Test");
+        assert_eq!(ann.read_only_hint, Some(false));
+        assert_eq!(ann.destructive_hint, Some(true));
+        assert_eq!(ann.idempotent_hint, Some(false));
+    }
+
+    #[test]
+    fn test_annotations_mutating_constructor() {
+        let ann = ToolAnnotations::mutating("Test");
+        assert_eq!(ann.read_only_hint, Some(false));
+        assert_eq!(ann.destructive_hint, Some(false));
+        assert_eq!(ann.idempotent_hint, Some(false));
+    }
+
+    #[test]
+    fn test_annotations_default_is_empty() {
+        let ann = ToolAnnotations::default();
+        assert!(ann.is_empty());
+    }
+
+    // ============== Task Types Tests (MCP 2025-11-25+) ==============
+
+    #[test]
+    fn test_task_status_serialization() {
+        assert_eq!(
+            serde_json::to_string(&TaskStatus::Working).unwrap(),
+            "\"working\""
+        );
+        assert_eq!(
+            serde_json::to_string(&TaskStatus::InputRequired).unwrap(),
+            "\"input_required\""
+        );
+        assert_eq!(
+            serde_json::to_string(&TaskStatus::Completed).unwrap(),
+            "\"completed\""
+        );
+        assert_eq!(
+            serde_json::to_string(&TaskStatus::Failed).unwrap(),
+            "\"failed\""
+        );
+        assert_eq!(
+            serde_json::to_string(&TaskStatus::Cancelled).unwrap(),
+            "\"cancelled\""
+        );
+    }
+
+    #[test]
+    fn test_task_info_serialization_camel_case() {
+        let info = TaskInfo {
+            task_id: "abc-123".to_string(),
+            status: TaskStatus::Working,
+            status_message: Some("Processing...".to_string()),
+            created_at: "2025-11-25T10:30:00Z".to_string(),
+            last_updated_at: "2025-11-25T10:30:00Z".to_string(),
+            ttl_ms: Some(60000),
+            poll_interval_ms: Some(5000),
+        };
+        let json = serde_json::to_value(&info).unwrap();
+        assert_eq!(json["taskId"], "abc-123");
+        assert_eq!(json["status"], "working");
+        assert_eq!(json["statusMessage"], "Processing...");
+        assert_eq!(json["createdAt"], "2025-11-25T10:30:00Z");
+        assert_eq!(json["lastUpdatedAt"], "2025-11-25T10:30:00Z");
+        assert_eq!(json["ttlMs"], 60000);
+        assert_eq!(json["pollIntervalMs"], 5000);
+        // The 2025-11-25 keys must be gone, not merely joined by the new
+        // ones — a client reading `ttl` would silently see nothing.
+        assert!(json.get("ttl").is_none());
+        assert!(json.get("pollInterval").is_none());
+        // Verify camelCase, not snake_case
+        assert!(json.get("task_id").is_none());
+    }
+
+    /// `ttlMs` is `number | null`, so "unlimited retention" is spelled
+    /// `null` — an absent key is not a legal encoding of it. Without this,
+    /// adding `skip_serializing_if` to the field would break the wire
+    /// contract and nothing would notice.
+    #[test]
+    fn ttl_ms_serializes_as_null_never_as_an_absent_key() {
+        let info = TaskInfo {
+            task_id: "unlimited".to_string(),
+            status: TaskStatus::Working,
+            status_message: None,
+            created_at: "2025-01-01T00:00:00Z".to_string(),
+            last_updated_at: "2025-01-01T00:00:00Z".to_string(),
+            ttl_ms: None,
+            poll_interval_ms: None,
+        };
+        let json = serde_json::to_value(&info).unwrap();
+        assert!(json.get("ttlMs").is_some(), "ttlMs must be present");
+        assert!(json["ttlMs"].is_null(), "ttlMs must be null, not absent");
+        // pollIntervalMs is genuinely optional and IS skipped when absent.
+        assert!(json.get("pollIntervalMs").is_none());
+    }
+
+    #[test]
+    fn test_task_info_omits_none_status_message() {
+        let info = TaskInfo {
+            task_id: "id".to_string(),
+            status: TaskStatus::Completed,
+            status_message: None,
+            created_at: "2025-01-01T00:00:00Z".to_string(),
+            last_updated_at: "2025-01-01T00:00:00Z".to_string(),
+            ttl_ms: Some(1000),
+            poll_interval_ms: Some(500),
+        };
+        let json = serde_json::to_string(&info).unwrap();
+        assert!(!json.contains("statusMessage"));
+    }
+
+    #[test]
+    fn test_create_task_result_serialization() {
+        let result = DetailedTask::handle(TaskInfo {
+            task_id: "task-1".to_string(),
+            status: TaskStatus::Working,
+            status_message: None,
+            created_at: "2025-01-01T00:00:00Z".to_string(),
+            last_updated_at: "2025-01-01T00:00:00Z".to_string(),
+            ttl_ms: Some(30000),
+            poll_interval_ms: Some(2000),
+        });
+        let json = serde_json::to_value(&result).unwrap();
+        // FLAT, not nested. 2025-11-25 wrapped these in a `task` object;
+        // `Result & Task` in 2026-07-28 puts them at the root.
+        assert_eq!(json["taskId"], "task-1");
+        assert_eq!(json["status"], "working");
+        assert!(
+            json.get("task").is_none(),
+            "the enclosing `task` object is the 2025-11-25 shape"
+        );
+        assert!(json.get("_meta").is_none());
+    }
+
+    #[test]
+    fn test_create_task_result_with_meta() {
+        let mut result = DetailedTask::handle(TaskInfo {
+            task_id: "task-2".to_string(),
+            status: TaskStatus::Working,
+            status_message: None,
+            created_at: "2025-01-01T00:00:00Z".to_string(),
+            last_updated_at: "2025-01-01T00:00:00Z".to_string(),
+            ttl_ms: Some(30000),
+            poll_interval_ms: Some(2000),
+        });
+        result.meta = Some(json!({
+            "io.modelcontextprotocol/model-immediate-response": "Task started"
+        }));
+        let json = serde_json::to_value(&result).unwrap();
+        assert_eq!(
+            json["_meta"]["io.modelcontextprotocol/model-immediate-response"],
+            "Task started"
+        );
+    }
+
+    #[test]
+    fn result_type_serializes_to_the_modern_wire_strings() {
+        assert_eq!(
+            serde_json::to_value(ResultType::Complete).unwrap(),
+            "complete"
+        );
+        assert_eq!(serde_json::to_value(ResultType::Task).unwrap(), "task");
+    }
+
+    /// Replaces `create_task_result_emits_result_type_only_when_present`,
+    /// which pinned the one property the spec forbids — that the
+    /// discriminator MAY be absent.
+    #[test]
+    fn create_task_result_always_carries_result_type_task() {
+        let task = TaskInfo {
+            task_id: "task-3".to_string(),
+            status: TaskStatus::Working,
+            status_message: None,
+            created_at: "2025-01-01T00:00:00Z".to_string(),
+            last_updated_at: "2025-01-01T00:00:00Z".to_string(),
+            ttl_ms: Some(30000),
+            poll_interval_ms: Some(2000),
+        };
+
+        let result = DetailedTask::handle(task);
+        let json = serde_json::to_value(&result).unwrap();
+
+        // Presence AND value. Presence alone would survive a handle that
+        // says `"complete"` — indistinguishable from a standard result.
+        assert!(json.get("resultType").is_some());
+        assert_eq!(json["resultType"], "task");
+        assert_eq!(json["taskId"], "task-3");
+    }
+
+    #[test]
+    fn test_task_get_params_deserialization() {
+        let json = json!({"taskId": "abc-123"});
+        let params: TaskGetParams = serde_json::from_value(json).unwrap();
+        assert_eq!(params.task_id, "abc-123");
+    }
+
+    #[test]
+    fn test_task_cancel_params_deserialization() {
+        let json = json!({"taskId": "ghi-789"});
+        let params: TaskCancelParams = serde_json::from_value(json).unwrap();
+        assert_eq!(params.task_id, "ghi-789");
+    }
+
+    /// MCP 2026-07-28 deleted `params.task`. `ToolCallParams` carries no
+    /// `deny_unknown_fields`, so a 2025-11-25 client that still sends the
+    /// object is not rejected — the key is ignored and the call runs
+    /// synchronously.
+    ///
+    /// That silent-ignore IS the migration behaviour operators will meet, so
+    /// it is pinned rather than left to chance: the alternative (a parse
+    /// error) would take a working legacy client off the air, and the
+    /// difference between the two is invisible without a test.
+    #[test]
+    fn tool_call_params_ignores_a_legacy_task_field() {
+        let json = json!({
+            "name": "ssh_exec",
+            "arguments": {"host": "web1", "command": "ls"},
+            "task": {"ttl": 60000}
+        });
+        let params: ToolCallParams = serde_json::from_value(json).unwrap();
+        assert_eq!(params.name, "ssh_exec");
+        assert_eq!(params.arguments.unwrap()["host"], "web1");
+    }
+
+    #[test]
+    fn tool_call_meta_parses_per_request_logging_level() {
+        let json = r#"{
+            "name": "ssh_exec",
+            "arguments": {"host": "web1", "command": "uptime"},
+            "_meta": {
+                "progressToken": "tok-1",
+                "io.modelcontextprotocol/logLevel": "debug"
+            }
+        }"#;
+        let params: ToolCallParams = serde_json::from_str(json).unwrap();
+        let meta = params.meta.expect("_meta must parse");
+        assert_eq!(meta.progress_token, Some(serde_json::json!("tok-1")));
+        assert_eq!(meta.logging_level, Some(LogLevel::Debug));
+    }
+
+    /// The serde attribute and the shared constant are two spellings of one
+    /// key; this is what keeps them one.
+    #[test]
+    fn tool_call_meta_reads_the_log_level_key() {
+        let params: ToolCallParams = serde_json::from_value(serde_json::json!({
+            "name": "ssh_exec",
+            "_meta": { crate::mcp::request_meta::keys::LOG_LEVEL: "error" },
+        }))
+        .unwrap();
+        assert_eq!(params.meta.unwrap().logging_level, Some(LogLevel::Error));
+    }
+
+    /// Through 8.0.0 the key read here was `…/loggingLevel`, which no client
+    /// sends: the level a client asked for was ignored.
+    #[test]
+    fn tool_call_meta_ignores_the_misspelt_log_level_key() {
+        let params: ToolCallParams = serde_json::from_value(serde_json::json!({
+            "name": "ssh_exec",
+            "_meta": { "io.modelcontextprotocol/loggingLevel": "debug" },
+        }))
+        .unwrap();
+        assert_eq!(params.meta.unwrap().logging_level, None);
+    }
+
+    #[test]
+    fn tool_call_meta_logging_level_is_optional() {
+        let json = r#"{"name":"ssh_exec","_meta":{"progressToken":1}}"#;
+        let params: ToolCallParams = serde_json::from_str(json).unwrap();
+        assert_eq!(params.meta.unwrap().logging_level, None);
+    }
+
+    #[test]
+    fn test_tool_meta_serializes_correctly() {
+        let tool = Tool {
+            name: "ssh_exec".to_string(),
+            description: "Execute".to_string(),
+            input_schema: json!({"type": "object"}),
+            annotations: None,
+            output_schema: None,
+            icons: None,
+            meta: Some(json!({"anthropic/maxResultSizeChars": 200_000})),
+        };
+        let json = serde_json::to_value(&tool).unwrap();
+        assert_eq!(json["_meta"]["anthropic/maxResultSizeChars"], 200_000);
+    }
+
+    #[test]
+    fn test_tool_meta_none_omitted() {
+        let tool = Tool {
+            name: "ssh_status".to_string(),
+            description: "Status".to_string(),
+            input_schema: json!({"type": "object"}),
+            annotations: None,
+            output_schema: None,
+            icons: None,
+            meta: None,
+        };
+        let json = serde_json::to_string(&tool).unwrap();
+        assert!(!json.contains("_meta"));
+    }
+
+    /// Supersedes `test_tasks_capability_serialization` and
+    /// `test_server_capabilities_with_tasks`, which pinned the 2025-11-25
+    /// shape: a top-level `capabilities.tasks` object carrying `list`,
+    /// `cancel` and `requests.tools.call`.
+    ///
+    /// Tasks left core in 2026-07-28 and became an extension, so the server
+    /// declares them under `capabilities.extensions` keyed by the extension
+    /// identifier. Two of the three sub-keys could not be declared any more
+    /// even if the object survived: `tasks/list` no longer exists, and
+    /// per-request task support is not a thing a server advertises.
+    ///
+    /// Asserting BOTH halves — gone from one place, present in the other — is
+    /// what makes this a migration test rather than a deletion test. A bare
+    /// absence check would also pass for a server that stopped declaring
+    /// tasks altogether, which is a different bug with the same symptom.
+    #[test]
+    fn tasks_are_declared_as_an_extension_not_a_core_capability() {
+        let caps = ServerCapabilities {
+            tools: Some(ToolsCapability { list_changed: true }),
+            prompts: None,
+            resources: None,
+            completions: None,
+            logging: None,
+            extensions: Some(HashMap::from([(extensions::TASKS.to_string(), json!({}))])),
+        };
+        let json = serde_json::to_value(&caps).unwrap();
+
+        assert!(
+            json.get("tasks").is_none(),
+            "`capabilities.tasks` is the 2025-11-25 shape: {json}"
+        );
+        assert!(json["extensions"][extensions::TASKS].is_object(), "{json}");
+    }
+
+    /// The routing is a MUST both emission sites and `tasks/get` must agree
+    /// on, so it is pinned on its own rather than only through the happy path.
+    #[test]
+    fn task_notification_params_route_the_payload_by_status() {
+        let task = |status| TaskInfo {
+            task_id: "t".to_string(),
+            status,
+            status_message: None,
+            created_at: "2025-01-01T00:00:00Z".to_string(),
+            last_updated_at: "2025-01-01T00:00:00Z".to_string(),
+            ttl_ms: Some(1000),
+            poll_interval_ms: None,
+        };
+        let payload = json!({"anything": true});
+
+        let failed = serde_json::to_value(TaskNotificationParams::new(
+            task(TaskStatus::Failed),
+            Some(payload.clone()),
+        ))
+        .unwrap();
+        assert_eq!(failed["error"], payload);
+        assert!(failed.get("result").is_none());
+
+        // A cancelled task never carries a payload: `CancelledTask` extends
+        // `Task` with no result field, so a payload offered here is dropped
+        // rather than invented onto the wire.
+        let cancelled = serde_json::to_value(TaskNotificationParams::new(
+            task(TaskStatus::Cancelled),
+            Some(payload),
+        ))
+        .unwrap();
+        assert!(cancelled.get("result").is_none(), "{cancelled}");
+        assert!(cancelled.get("error").is_none(), "{cancelled}");
+    }
+
+    #[test]
+    fn test_build_rev_is_a_git_sha_or_unknown() {
+        // Either a 12-char hex sha (optionally "-dirty"), or "unknown" when
+        // the crate was built outside a git checkout (crates.io tarball,
+        // vendored source). Anything else means build.rs misread git.
+        let core = BUILD_REV.strip_suffix("-dirty").unwrap_or(BUILD_REV);
+        assert!(
+            core == "unknown" || (core.len() == 12 && core.chars().all(|c| c.is_ascii_hexdigit())),
+            "BUILD_REV must be 12 hex chars, 12 hex chars + \"-dirty\", or \"unknown\"; got {BUILD_REV:?}"
+        );
+        assert!(
+            !BUILD_REV.is_empty(),
+            "BUILD_REV is empty: build.rs did not emit cargo::rustc-env"
+        );
+    }
+
+    /// Regression test for the "build.rs did not rerun after a same-branch
+    /// commit" bug (see `build.rs`'s `rerun-if-changed` comment). `BUILD_REV`
+    /// is a compile-time `env!()` constant, baked in whenever build.rs last
+    /// ran; the git commands below run fresh every time this test *executes*,
+    /// with no Cargo caching in between. If a future change to build.rs's
+    /// `rerun-if-changed` set ever again fails to invalidate on a commit —
+    /// exactly what happened when it only watched `.git/HEAD` — a stale
+    /// compiled-in `BUILD_REV` and this live-computed value will diverge and
+    /// this test will fail, even though nothing needed recompiling.
+    ///
+    /// This is a no-op within a single fresh `cargo test` run from a clean
+    /// checkout (adding/editing this test is itself a `src` change, which
+    /// unconditionally forces build.rs to rerun) — its value is catching
+    /// regressions in long-lived local clones and in CI under
+    /// `Swatinem/rust-cache`, which persists `target/` across commits on the
+    /// same branch, i.e. precisely the reuse pattern the bug depended on.
+    #[test]
+    fn test_build_rev_matches_live_head_or_is_unknown() {
+        if BUILD_REV == "unknown" {
+            // Built outside a git checkout; nothing live to compare against.
+            return;
+        }
+        let Some(head) = git_output(&["rev-parse", "--short=12", "HEAD"]) else {
+            // git unavailable to the *test* process is an environment fact,
+            // not something this test can assert on.
+            return;
+        };
+        let dirty = git_output(&["status", "--porcelain", "--untracked-files=no"])
+            .is_some_and(|s| !s.is_empty());
+        let live = if dirty { format!("{head}-dirty") } else { head };
+
+        assert_eq!(
+            BUILD_REV, live,
+            "BUILD_REV ({BUILD_REV}) does not match the live working tree \
+             ({live}) — build.rs did not rerun after the tree changed. This is \
+             the exact staleness bug build.rs exists to prevent."
+        );
+    }
+
+    fn git_output(args: &[&str]) -> Option<String> {
+        let out = std::process::Command::new("git").args(args).output().ok()?;
+        if !out.status.success() {
+            return None;
+        }
+        String::from_utf8(out.stdout)
+            .ok()
+            .map(|s| s.trim().to_string())
+    }
+
+    #[test]
+    fn a_tool_result_carries_its_remote_exit_code_in_meta_and_nowhere_else() {
+        let result = ToolCallResult::text("[exit:7]\n").with_remote_exit_code_only(7);
+        let wire = tool_result_value(&result).expect("a tool result is JSON");
+        assert_eq!(
+            wire["_meta"][REMOTE_EXIT_CODE_META_KEY],
+            serde_json::json!(7)
+        );
+        assert!(wire.get("remoteExitCode").is_none() && wire.get("remote_exit_code").is_none());
+        assert!(
+            wire.get("isError").is_none(),
+            "the fact must not invent a verdict: {wire}"
+        );
+        // The key is vendor-owned, never squatting the spec's namespace.
+        assert!(!REMOTE_EXIT_CODE_META_KEY.starts_with("io.modelcontextprotocol/"));
+        assert!(REMOTE_EXIT_CODE_META_KEY.starts_with("io.github.muchiny/"));
+    }
+
+    #[test]
+    fn a_tool_result_without_a_remote_exit_code_gets_no_meta() {
+        let wire = tool_result_value(&ToolCallResult::text("ok")).unwrap();
+        assert!(wire.get("_meta").is_none(), "{wire}");
+    }
+
+    #[test]
+    fn test_build_meta_key_is_vendor_namespaced() {
+        // MCP reserves the `io.modelcontextprotocol/` prefix; ours must be a
+        // reverse-DNS namespace we own, matching server.json's package name.
+        assert_eq!(BUILD_META_KEY, "io.github.muchiny/build");
+        assert!(!BUILD_META_KEY.starts_with("io.modelcontextprotocol/"));
+    }
+}

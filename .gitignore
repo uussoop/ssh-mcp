@@ -1,0 +1,160 @@
+# Rust
+/target/
+# `make lint-stable` builds here so it does not evict target/'s MSRV artifacts
+/target-stable/
+/target-no-default/
+# `make vendor` and `make vendor-check`: the vendored dependency tree and the
+# build made from it alone. Not committed (see .cargo/config.toml).
+/vendor/
+/target-vendored/
+/.worktrees/
+*.rs.bk
+
+# Build artifacts
+*.so
+*.dylib
+*.dll
+*.pdb
+*.dxt
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Environment
+.env
+.env.local
+.env.*.local
+
+# Logs
+*.log
+logs/
+
+# Config with secrets
+config.yaml
+!config/config.example.yaml
+
+# Test coverage
+*.profraw
+*.profdata
+*.lcov
+lcov.info
+coverage/
+# SonarQube Cloud (CI-only outputs; the scanner works in .scannerwork/)
+clippy-report.json
+.scannerwork/
+
+# Fuzzing. fuzz/ is its own Cargo workspace, so its builds land in fuzz/target/,
+# not in the root /target/ above.
+fuzz/corpus/
+fuzz/artifacts/
+/fuzz/target/
+/fuzz/coverage/
+
+# Mutation testing
+mutants.out/
+mutants.out.old/
+
+# SBOM (cargo-cyclonedx)
+*.cdx.json
+bom.xml
+bom.json
+
+# Profiling / flamegraph
+perf.data*
+flamegraph.svg
+*.folded
+
+# Audit database cache
+.cargo/advisory-db/
+
+# Merge/patch conflict artifacts
+*.orig
+*.rej
+
+# SSH keys and credentials (safety — NEVER commit these)
+*.pem
+*.key
+*.p12
+*.pfx
+id_rsa
+id_rsa.pub
+id_ed25519
+
+# Allow OAuth test-only RSA fixtures (synthetic, never used outside tests)
+!tests/fixtures/oauth/*.pem
+id_ed25519.pub
+id_ecdsa
+id_ecdsa.pub
+id_dsa
+known_hosts
+authorized_keys
+cle/
+
+# Test configuration with real credentials
+test-config.yaml
+tests/ssh_test_config.yaml
+
+# Secrets and credentials
+*.secret
+*.credentials
+*credentials.json
+*service-account*.json
+*.keystore
+*.jks
+
+# Claude Code
+.claude/
+
+# MCP server config of THIS checkout (absolute local paths). Anchored on
+# purpose: unanchored, it also hid plugin/.mcp.json, the file plugin.json points
+# to, so the published plugin never registered its MCP server.
+/.mcp.json
+
+# Node.js
+node_modules/
+
+
+# Docker
+docker-compose.override.yml
+
+# Snapshot testing (insta) - only ignore pending reviews
+*.snap.new
+
+# Release artifacts: `make release-all` writes releases/, `make dxt` and
+# `make mcpb` write dist/.
+releases/
+/dist/
+
+# Geiger reports
+geiger-report.txt
+
+# Trivy scan results
+trivy-results.*
+
+# Benchmark history
+bench-history.json
+scripts/tool_metadata.json
+.gitnexus
+.serena/
+
+# Python (helper scripts generate these)
+__pycache__/
+*.pyc
+
+# Planning scratch (superpowers plan output — not shipped project docs)
+docs/superpowers/
+
+# Editor / tooling backups (the originals live in git)
+*.doctor-bak
+*.bak-[0-9]*
+
+# SDD plan workspace and live-probe reports (not shipped project docs)
+.superpowers/

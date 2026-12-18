@@ -1,0 +1,83 @@
+# typos configuration
+# https://github.com/crate-ci/typos
+
+# The CI job pins `crate-ci/typos@v1`, which floats: a dictionary bump in a new
+# typos release turns a green main red without a single source change (v1.49.0
+# did exactly that). Entries below must stay *precise* — a bare word would
+# disable that correction repository-wide and hide a real typo later.
+
+[default]
+extend-ignore-identifiers-re = [
+    # Company names
+    "HashiCorp",
+    "Hashi",
+    # Mermaid diagram node IDs (e.g., K8SROLL, K8SGET)
+    "K8S[A-Z]+",
+    # base64("user:hunter2") — Authorization: Basic redaction test vector in
+    # src/security/sanitizer.rs. typos reads the "ZIy" tail as `Iy` -> `It`.
+    "dXNlcjpodW50ZXIy",
+    # W3C Trace Context example `traceparent`, used verbatim as a test vector
+    # in src/mcp/request_meta.rs. typos reads the parent-id's "0ba9" as
+    # `ba` -> `by`/`be`. Pinned to the exact 16-hex span rather than allowing
+    # `ba`, which would disable that correction everywhere.
+    "00f067aa0ba902b7",
+    # base64 of a fake GitHub PAT, the helm_template.yaml / sanitizer_structure.rs
+    # / sanitizer.rs test vector. typos reads the "OTBh" run as `OT` -> `TO`.
+    "Z2hwX2FiYzEyMzQ1Njc4OTBhYmNkZWZnaGlqa2xtbm9w",
+    # A DELIBERATE typo, quoted as the illustration of the bug it caused:
+    # `jq_fitler=…` was accepted in silence and returned the full unreduced
+    # output, indistinguishable from a working call. Correcting it in the prose
+    # would remove the very thing the sentence is about.
+    "jq_fitler",
+]
+
+[default.extend-words]
+# `nore=` is a live-probe expectation kind (scripts/live_probe/run.py and the
+# campaign lane files): passes when the regex does NOT match.
+nore = "nore"
+# French words used in documentation
+projet = "projet"
+# `domain::privilege::elevate` handler call-site comments and one test message
+# (src/domain/privilege.rs, src/mcp/tool_handlers/ssh_exec*.rs,
+# ssh_session_exec.rs): "enveloppe" (wraps) reads as "envelope".
+#
+# The `raison`, `sur` and `reste` entries that used to stand here existed only
+# for the French doc comment on `elevate_with_password`, which is now in
+# English. No file `typos` reads uses them any more. `.specify/memory/
+# constitution.md` is full of them and is tracked, but it lives under a dot
+# directory, which `typos` skips unless it is run with `--hidden` — so putting
+# the three bare words back is not the answer if that day comes; an
+# `extend-exclude` for that one file is.
+enveloppe = "enveloppe"
+# Legitimate code patterns
+secur = "secur"
+routeros = "routeros"
+# BRE = Basic Regular Expression (grep regex flavor)
+BRE = "BRE"
+
+[files]
+# Ignore generated files
+extend-exclude = [
+    "target/",
+    "*.lock",
+    # généré par `cargo vet` : noms de crates (flate2, writeable), pas de la prose
+    "supply-chain/",
+    "PLAN.md",
+    # Internal French research/planning artifact — prose, not shipped docs
+    "docs/feature-research-2026-06.md",
+    # Live-probe harness and campaign files: French prose in docstrings and
+    # comments, same rationale as the line above — internal test scaffolding, not
+    # shipped docs. `typos` reads `sur`/`mesure`/`groupe`/`classe` as English
+    # misspellings and flags ~340 of them across run.py, selftest_check.py and
+    # coverage.py. Correcting them would mean translating the harness's own
+    # documentation, which is deliberately written in French like the campaign
+    # reports it produces.
+    #
+    # This directory also holds captured evidence, not only prose: the
+    # `campaign/*/report-*.json` artefacts store each case's stdout/stderr
+    # truncated by `run.py --report` at `out[:400]`, which cuts words mid-token
+    # (`(code=exited, statu` -> `statu` -> `status`). Those files record what a
+    # tool actually printed on a real host, so "correcting" a word inside one
+    # would falsify the record. They are covered by this same directory entry.
+    "scripts/live_probe/",
+]

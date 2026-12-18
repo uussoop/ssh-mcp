@@ -1,0 +1,434 @@
+# Standalone workspace, as `cargo fuzz init` generates. Without this table the
+# crate sits under the root workspace directory without being one of its
+# members, and every cargo invocation against this manifest dies with:
+#
+#   error: current package believes it's in a workspace when it's not:
+#   current:   fuzz/Cargo.toml
+#   workspace: Cargo.toml
+#
+# `cargo fuzz run` swallows that into "failed to build fuzz script", and the
+# nightly workflow turns each failure into `CRASHES_FOUND=true` — so from
+# 2026-07-03 to 2026-08-17 the Fuzz job exited green in ~45 seconds, fuzzed
+# none of its 57 targets, and filed a "found crashes" issue every night.
+[workspace]
+
+[package]
+name = "bridge-mcp-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+
+[package.metadata]
+cargo-fuzz = true
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+libfuzzer-sys = "0.4"
+serde_json = "1"
+# For `ANSI_PATTERN`, which `fuzz_sanitizer` compiles so its guard strips
+# exactly what the sanitizer strips. The pattern comes from `bridge_mcp`;
+# only the engine is local.
+regex = "1"
+# `serde-saphyr` is deliberately NOT a dependency here.
+#
+# It used to be one, pinned to track the root crate, because `fuzz_yaml_config`,
+# `fuzz_security_config` and `fuzz_host_config` called `serde_saphyr::from_str`
+# against THIS crate's copy rather than through `bridge_mcp`. That is the wrong
+# door twice over: it skips `domain::yaml::hardened_options()` — the anti-DoS
+# budget and `with_snippet: false` — and it makes the harness's own version a
+# thing that can drift from the product's.
+#
+# All three now go through `bridge_mcp::domain::yaml::parse_yaml`, which is the
+# only door production uses. Do not re-add this: a direct call cannot see the
+# defects those targets exist to guard.
+# `io-util` and `time`, with `tokio-util` and `serde`, for `stream::Connection`:
+# the in-memory pipe the two targets that drive a whole server talk through,
+# the token `BridgeHandler::serve_stream` takes, and the strict reading of a
+# line that `fuzz_jsonrpc_parse` compares the server against.
+tokio = { version = "1", features = ["rt", "macros", "io-util", "time"] }
+tokio-util = "0.7"
+serde = "1"
+
+[dependencies.bridge-mcp]
+path = ".."
+
+[[bin]]
+name = "fuzz_shell_escape"
+path = "fuzz_targets/fuzz_shell_escape.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_validate_path"
+path = "fuzz_targets/fuzz_validate_path.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_sanitizer"
+path = "fuzz_targets/fuzz_sanitizer.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_command_validator"
+path = "fuzz_targets/fuzz_command_validator.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_parse_metrics"
+path = "fuzz_targets/fuzz_parse_metrics.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_truncate_output"
+path = "fuzz_targets/fuzz_truncate_output.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_jsonrpc_parse"
+path = "fuzz_targets/fuzz_jsonrpc_parse.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_yaml_config"
+path = "fuzz_targets/fuzz_yaml_config.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_whitelist_grant"
+path = "fuzz_targets/fuzz_whitelist_grant.rs"
+test = false
+doc = false
+bench = false
+
+
+[[bin]]
+name = "fuzz_tool_params"
+path = "fuzz_targets/fuzz_tool_params.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_host_config"
+path = "fuzz_targets/fuzz_host_config.rs"
+test = false
+doc = false
+bench = false
+
+
+[[bin]]
+name = "fuzz_char_boundary"
+path = "fuzz_targets/fuzz_char_boundary.rs"
+test = false
+doc = false
+bench = false
+
+
+[[bin]]
+name = "fuzz_security_config"
+path = "fuzz_targets/fuzz_security_config.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_db_command_builder"
+path = "fuzz_targets/fuzz_db_command_builder.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_db_query_validation"
+path = "fuzz_targets/fuzz_db_query_validation.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_db_type_parse"
+path = "fuzz_targets/fuzz_db_type_parse.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_ssh_config_parser"
+path = "fuzz_targets/fuzz_ssh_config_parser.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_tunnel_manager"
+path = "fuzz_targets/fuzz_tunnel_manager.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_k8s_command_builder"
+path = "fuzz_targets/fuzz_k8s_command_builder.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_k8s_validation"
+path = "fuzz_targets/fuzz_k8s_validation.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_helm_command_builder"
+path = "fuzz_targets/fuzz_helm_command_builder.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_ansible_command_builder"
+path = "fuzz_targets/fuzz_ansible_command_builder.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_ansible_validation"
+path = "fuzz_targets/fuzz_ansible_validation.rs"
+test = false
+doc = false
+bench = false
+
+
+
+
+[[bin]]
+name = "fuzz_resource_uri"
+path = "fuzz_targets/fuzz_resource_uri.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_relative_duration"
+path = "fuzz_targets/fuzz_relative_duration.rs"
+test = false
+doc = false
+bench = false
+
+
+[[bin]]
+name = "fuzz_output_cache"
+path = "fuzz_targets/fuzz_output_cache.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_docker_command_builder"
+path = "fuzz_targets/fuzz_docker_command_builder.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_terraform_command_builder"
+path = "fuzz_targets/fuzz_terraform_command_builder.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_vault_command_builder"
+path = "fuzz_targets/fuzz_vault_command_builder.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_redis_command_builder"
+path = "fuzz_targets/fuzz_redis_command_builder.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_nginx_command_builder"
+path = "fuzz_targets/fuzz_nginx_command_builder.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_firewall_command_builder"
+path = "fuzz_targets/fuzz_firewall_command_builder.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_cron_command_builder"
+path = "fuzz_targets/fuzz_cron_command_builder.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_certificate_command_builder"
+path = "fuzz_targets/fuzz_certificate_command_builder.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_git_command_builder"
+path = "fuzz_targets/fuzz_git_command_builder.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_systemd_command_builder"
+path = "fuzz_targets/fuzz_systemd_command_builder.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_network_command_builder"
+path = "fuzz_targets/fuzz_network_command_builder.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_process_command_builder"
+path = "fuzz_targets/fuzz_process_command_builder.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_package_command_builder"
+path = "fuzz_targets/fuzz_package_command_builder.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_windows_service_builder"
+path = "fuzz_targets/fuzz_windows_service_builder.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_windows_event_builder"
+path = "fuzz_targets/fuzz_windows_event_builder.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_active_directory_builder"
+path = "fuzz_targets/fuzz_active_directory_builder.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_scheduled_task_builder"
+path = "fuzz_targets/fuzz_scheduled_task_builder.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_windows_firewall_builder"
+path = "fuzz_targets/fuzz_windows_firewall_builder.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_iis_builder"
+path = "fuzz_targets/fuzz_iis_builder.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_hyperv_builder"
+path = "fuzz_targets/fuzz_hyperv_builder.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_windows_registry_builder"
+path = "fuzz_targets/fuzz_windows_registry_builder.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_completions_params"
+path = "fuzz_targets/fuzz_completions_params.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_elicitation_params"
+path = "fuzz_targets/fuzz_elicitation_params.rs"
+test = false
+doc = false
+bench = false
+
+
+[[bin]]
+name = "fuzz_network_equipment_builder"
+path = "fuzz_targets/fuzz_network_equipment_builder.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_aws_args"
+path = "fuzz_targets/fuzz_aws_args.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_ldap_uri"
+path = "fuzz_targets/fuzz_ldap_uri.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_mount_options"
+path = "fuzz_targets/fuzz_mount_options.rs"
+test = false
+doc = false
+bench = false

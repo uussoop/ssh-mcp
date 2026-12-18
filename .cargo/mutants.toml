@@ -1,0 +1,91 @@
+# cargo-mutants configuration
+# https://mutants.rs/config-file.html
+
+# Use nextest for faster test runs
+test_tool = "nextest"
+
+# Exclude files that are not worth mutating
+exclude_globs = [
+    "src/main.rs",           # CLI entry point
+    "examples/**/*.rs",      # Examples
+    "benches/**/*.rs",       # Benchmarks
+]
+
+# Skip calls that don't affect logic (logging)
+skip_calls = [
+    "debug",
+    "info",
+    "warn",
+    "error",
+    "trace",
+]
+
+# Use optimized profile for faster mutation testing
+profile = "mutants"
+
+# Exclude provably equivalent mutations:
+# - `ToolHandler::output_kind` defaults to `OutputKind::RawText`, and
+#   `RawText` is `#[default]` on the enum — any rewrite to
+#   `Default::default()` produces the same value.
+# - `StandardTool::scoped_paths` default returns `Vec::new()`; a `vec![]`
+#   literal is the exact same empty allocation, hence equivalent.
+# - `try_apply_yq`/`try_apply_jq` collapse to `let _ = ...; Ok(false)`
+#   when the `jq` feature is OFF (default build), so a mutation
+#   "replace ... with Ok(false)" produces an identical body.
+examine_re = []
+exclude_re = [
+    # The modes `restrict_to_owner` joins (`S_IRUSR`, `S_IWUSR`) and the flags
+    # `open_private_file` joins (`O_NOFOLLOW`, `O_NONBLOCK`) are distinct
+    # single bits: joined with `^`, they give the value `|` gives.
+    "replace \\| with \\^ in restrict_to_owner",
+    "replace \\| with \\^ in open_private_file",
+    "replace ToolHandler::output_kind .* with Default::default\\(\\)",
+    "replace StandardTool::scoped_paths -> Vec<&str> with vec!\\[\\]",
+    "replace try_apply_yq -> Result<bool> with Ok\\(false\\)",
+    "replace try_apply_jq -> Result<bool> with Ok\\(false\\)",
+    # (2026-07-04) OutputCache TTL exclusions removed: the cache now uses
+    # `tokio::time::Instant`, and `start_paused` boundary tests kill the
+    # `<`/`<=`/`==` mutants deterministically.
+    # (2026-07-04) floor/ceil_char_boundary exclusions removed: the open
+    # `while` loops were rewritten as bounded range scans (a UTF-8 char is
+    # at most 4 bytes, so a boundary always exists in a 4-position window).
+    # No comparison/assignment operators remain to mutate; body-replacement
+    # mutants are killed by the unit tests + boundary property test.
+    # `DataReductionArgs::wants_tsv` is `#[cfg(feature = "jq")]`-gated.
+    # Mutations on the body are equivalent in default builds because
+    # the function is compiled out; killing them requires a `--features
+    # jq` mutants run.
+    "replace DataReductionArgs::wants_tsv -> bool with true",
+    "replace DataReductionArgs::wants_tsv -> bool with false",
+    # The one revision this server speaks is the SDK's
+    # `ProtocolVersion::default()` (`LATEST`, 2026-07-28 in rmcp 3.11):
+    # a list of that default is the list both functions return. The test
+    # `a_connection_describes_itself_as_its_handler_does` fails the day the
+    # two differ, and these two lines go with it.
+    "supported_protocol_versions -> Cow<'static, \\[ProtocolVersion\\]> with Cow::Borrowed\\(Vec::leak\\(vec!\\[Default::default\\(\\)\\]\\)\\)",
+    "supported_protocol_versions -> Cow<'static, \\[ProtocolVersion\\]> with Cow::Owned\\(Vec::leak\\(vec!\\[Default::default\\(\\)\\]\\)",
+    # The proofs of the kernel (`#[cfg(kani)] mod proofs`) are built by Kani
+    # alone: `cargo test` never compiles them, so a mutant there is never
+    # run and reads as missed. `make kani` is what checks them.
+    "^src/kernel/[a-z_]+\\.rs:.* proofs::",
+    # `OnAStream` hands a notification of its client to `BridgeHandler`,
+    # which overrides none of the SDK's handlers of one (`on_cancelled`,
+    # `on_progress`, `on_initialized`, `on_roots_list_changed`,
+    # `on_custom_notification`): their defaults do nothing, so dropping the
+    # notification changes nothing a test can read. The line goes with the
+    # first of those handlers `BridgeHandler` overrides.
+    "replace <impl Service<RoleServer> for OnAStream>::handle_notification -> Result<\\(\\), ErrorData> with Ok\\(\\(\\)\\)",
+    # (2026-07-04) AuditLogger::cleanup_old_files exclusion removed: the
+    # retention clock is now an injectable `fn() -> DateTime<Utc>` field, and
+    # a fixed-clock + filetime test pins the exact-cutoff boundary.
+    # (2026-07-04) ConfigWatcher exclusions removed: the kind/path/debounce
+    # decision now lives in the pure `should_process_event(event, path,
+    # last_reload, now)` function — the callback passes `Instant::now()`
+    # explicitly — and boundary unit tests kill the timing/filter mutants
+    # without touching the filesystem.
+]
+
+# Examine groups for focused mutation testing:
+# - `make mutants`      -> security module (src/security/)
+# - `make mutants-db`   -> database command builder (src/domain/use_cases/database.rs)
+# - `make mutants-full` -> entire codebase

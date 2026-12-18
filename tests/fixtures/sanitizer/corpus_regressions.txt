@@ -1,0 +1,12 @@
+      REDIS_PASSWORD:   <set to the key 'auth' in secret 'argocd-redis'>   Optional: false
+=>       REDIS_PASSWORD:   <set to the key 'auth' in secret 'argocd-redis'>   Optional: false
+    password: EXAMPLE
+=>     password: [REDACTED]
+    admin.password: EXAMPLE
+=>     admin.password: [REDACTED]
+  password: EXAMPLE
+=>   password: [REDACTED]
+    tls.key: Q7xP2mZ9kL4vN8bT1wR6yH3jF5sD0aG2cV9nM4pX7q==
+=>     tls.key: [HIGH_ENTROPY_REDACTED]
+    server.secretkey: Q7xP2mZ9kL4vN8bT1wR6yH3jF5sD0aG2cV9nM4pX7qJ=
+=>     server.secretkey: [HIGH_ENTROPY_REDACTED]

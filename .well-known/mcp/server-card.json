@@ -1,0 +1,80 @@
+{
+  "name": "bridge-mcp",
+  "version": "9.0.1",
+  "description": "Secure SSH bridge for AI-powered remote server management. 476 tools across 77 groups covering Linux, Windows, Docker, Kubernetes, and more. MCP 2026-07-28 (Modern) only.",
+  "capabilities": {
+    "tools": true,
+    "resources": true,
+    "prompts": true,
+    "sampling": true,
+    "elicitation": true,
+    "structured_output": true,
+    "completions": true,
+    "logging": true,
+    "progress": true
+  },
+  "transports": [
+    "stdio",
+    "streamable-http"
+  ],
+  "modern_only": true,
+  "protocol_notes": {
+    "opens_with": "server/discover",
+    "per_request_meta": [
+      "io.modelcontextprotocol/protocolVersion",
+      "io.modelcontextprotocol/clientInfo",
+      "io.modelcontextprotocol/clientCapabilities"
+    ],
+    "notifications": "opt-in via subscriptions/listen; every notification carries _meta[\"io.modelcontextprotocol/subscriptionId\"]",
+    "legacy_initialize": "-32601 Method not found, with data.supported: [\"2026-07-28\"] and the revision named in the message (HTTP: 404). An HTTP POST that carries no Mcp-Method is refused before that, 400 + -32020 HeaderMismatch. Pre-Modern clients cannot fall forward on either transport.",
+    "http": "POST /mcp only; GET and DELETE return 405 with Allow: POST. MCP-Protocol-Version, Mcp-Method and Mcp-Name are REQUIRED; a missing or contradicting header is 400 + -32020. JSON-RPC batching is refused (400 + -32600). No Mcp-Session-Id, no Last-Event-ID, no stream resumption. subscriptions/listen answers text/event-stream on its own POST body."
+  },
+  "authentication": [
+    "oauth2",
+    "jwt"
+  ],
+  "tool_count": 476,
+  "tool_groups": 77,
+  "homepage": "https://github.com/muchiny/bridge-mcp",
+  "repository": "https://github.com/muchiny/bridge-mcp",
+  "license": "MIT",
+  "mcp_version": "2026-07-28",
+  "extensions": {
+    "io.modelcontextprotocol/tasks": {
+      "supported": true,
+      "description": "Async task execution. Declared under capabilities.extensions in the server/discover result rather than as a core capability. Task-augmented tool calls return a task handle that the client polls; the handle is also what the server may return unsolicited for a long-running call."
+    },
+    "progressive_discovery": {
+      "supported": true,
+      "description": "Three meta-tools let clients discover the registry on demand instead of loading all 476 schemas up front. Call mcp_list_tool_groups first (~77 entries), then mcp_search_tools to narrow by keyword, then mcp_describe_tool for the one full schema you need. All three are read-only and argument-validated locally.",
+      "tools": [
+        "mcp_list_tool_groups",
+        "mcp_search_tools",
+        "mcp_describe_tool"
+      ]
+    },
+    "data_reduction": {
+      "supported": true,
+      "description": "Server-side output reduction to minimize token consumption. Each tool declares an OutputKind (RawText/Tabular/Json/Yaml/Auto) that determines which params apply. Call describe-tool or inspect the tool schema to see the exact Reduction Strategy per tool.",
+      "params": {
+        "jq_filter": "jq expression applied server-side to JSON output (Json/Auto kinds)",
+        "yq_filter": "jq expression applied server-side to YAML output (Yaml/Auto kinds)",
+        "columns": "Case-insensitive column filter for tabular output (Tabular/Auto kinds)",
+        "limit": "Cap rows/array elements (all kinds except RawText)",
+        "output_format": "'json' (default) or 'tsv' for 60-80% token savings on list data",
+        "save_output": "Persist full untruncated output to a file path",
+        "max_output": "Override default output character cap",
+        "timeout_seconds": "Override default command timeout"
+      },
+      "formats": [
+        "json",
+        "tsv"
+      ],
+      "pagination": {
+        "mechanism": "output_id",
+        "fetch_tool": "ssh_output_fetch",
+        "description": "Truncated outputs return an output_id; call ssh_output_fetch output_id=<id> offset=<N> to retrieve the rest"
+      }
+    }
+  }
+}

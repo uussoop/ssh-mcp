@@ -50,7 +50,7 @@ MCP client (Claude Code, …)  ◄── MCP over stdio ──►  bridge-mcp  �
 - **Security first** — command whitelist and blacklist, built-in secret-redaction patterns plus entropy detection on every output, an audit log, and a confirmation before any destructive tool runs (on by default, over MCP and on the CLI).
 - **Token-efficient output** — server-side `jq_filter` / `yq_filter` / `columns` / `limit`, TSV output (60-80% fewer tokens on lists), pagination of truncated output with `ssh_output_fetch`, per-client size limits.
 - **Two ways to list tools** — `full` (default: every enabled tool's schema) or `progressive` (four meta-tools to search, describe and call tools on demand).
-- **MCP 2026-07-28 (Modern) only** — `server/discover` opens the connection; a pre-Modern client sending `initialize` gets `-32601` and the revision to use. See [Protocol Support](#protocol-support).
+- **MCP 2026-07-28 (Modern) + legacy HTTP compat** — native `server/discover` for `2026-07-28`, plus transparent Streamable HTTP compatibility for `2025-11-25`..`2024-11-05` clients (e.g. Gemini custom Connected Apps). See [Protocol Support](#protocol-support) and [HTTP & OAuth deployment guide](docs/http-oauth-deployment.md).
 - **CLI + MCP** — every tool is also a CLI command (`bridge-mcp tool <name> key=value`), for scripts and for agents that prefer a shell.
 - **Daemon mode** — a Unix-socket daemon keeps SSH connections warm between CLI calls.
 - **10,000+ tests** — `#![forbid(unsafe_code)]`, Rust 2024 edition, strict clippy.
@@ -987,8 +987,18 @@ With the matching cargo features, two pools amortize handshakes: `WinRmPool`
 
 ## Protocol Support
 
-Since 3.0, bridge-mcp implements **MCP revision `2026-07-28`** and only that
-revision. This section is for client implementers; using the server needs none of it.
+`bridge-mcp` implements **MCP revision `2026-07-28`** natively on all
+transports. On **Streamable HTTP (`POST /mcp`, `serve-http`)**, a compatibility
+layer also accepts legacy clients (`2025-11-25`, `2025-06-18`, `2025-03-26`,
+`2024-11-05`) such as Gemini custom Connected Apps while keeping OAuth and origin
+checks enforced on every request.
+
+> **Deploying `serve-http` behind nginx with OAuth or Gemini?** Read
+> [docs/http-oauth-deployment.md](docs/http-oauth-deployment.md) first — it
+> covers every real-world gotcha (`camelCase` `http.oauth` YAML keys,
+> Authorization Code + PKCE vs `client_credentials`, Chrome's `form-action` CSP
+> redirect trap, nginx `WWW-Authenticate` & metadata rewrites, `REQUEST_TIMEOUT`
+> 30s limit, and Rust `1.99+` LTO build requirements).
 
 | | |
 |---|---|

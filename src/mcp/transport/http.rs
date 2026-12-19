@@ -66,7 +66,7 @@ use super::listen_bound::{ListenBound, Refusal};
 use super::oauth::{OAuthConfig, OAuthMetadata, OAuthValidator, ProtectedResourceMetadata};
 
 use crate::domain::Principal;
-use crate::mcp::protocol::PROTOCOL_VERSION;
+use crate::mcp::protocol::{PROTOCOL_VERSION, SERVER_NAME, SERVER_VERSION};
 use crate::mcp::server::{BridgeHandler, McpServer};
 
 /// Default allowlist of origins — localhost variants only.
@@ -799,6 +799,7 @@ fn caller_of(extensions: &rmcp::model::Extensions) -> Option<Principal> {
 
 /// Just enough of a JSON-RPC message to tell which method it calls.
 #[derive(Deserialize)]
+#[allow(dead_code)]
 struct MethodProbe<'a> {
     #[serde(borrow, default)]
     method: Option<Cow<'a, str>>,
@@ -826,31 +827,282 @@ struct MethodProbe<'a> {
 /// and the SDK both bound it to `max_body_size`. Only a well-formed object
 /// whose `method` is `initialize` is answered here: anything else, a body
 /// that is not JSON included, is the SDK's to judge.
+const LEGACY_VERSIONS: [&str; 4] = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
+
+fn encode_mcp_header_value(value: &str) -> String {
+    let plain_ascii = !value.is_empty()
+        && value.trim() == value
+        && value.bytes().all(|b| (0x20..=0x7E).contains(&b));
+    if plain_ascii {
+        value.to_string()
+    } else {
+        use base64::Engine as _;
+        let encoded = base64::engine::general_purpose::STANDARD.encode(value.as_bytes());
+        format!("=?base64?{encoded}?=")
+    }
+}
+
+fn legacy_mcp_name(method: &str, params: Option<&Value>) -> Option<String> {
+    let params = params?;
+    let raw = match method {
+        "tools/call" | "prompts/get" => params.get("name")?.as_str()?,
+        "resources/read" => params.get("uri")?.as_str()?,
+        "tasks/get" | "tasks/update" | "tasks/cancel" => params.get("taskId")?.as_str()?,
+        _ => return None,
+    };
+    Some(encode_mcp_header_value(raw))
+}
+
+fn negotiated_legacy_version(requested: Option<&str>) -> &'static str {
+    if let Some(req) = requested {
+        for version in LEGACY_VERSIONS {
+            if version == req {
+                return version;
+            }
+        }
+    }
+    "2025-11-25"
+}
+
+fn strip_modern_result_fields(bytes: &[u8]) -> Option<Vec<u8>> {
+    let mut val: Value = serde_json::from_slice(bytes).ok()?;
+    let obj = val.as_object_mut()?;
+    let result = obj.get_mut("result")?.as_object_mut()?;
+    let removed_rt = result.remove("resultType").is_some();
+    let removed_cache = result.remove("cache").is_some();
+    if removed_rt || removed_cache {
+        serde_json::to_vec(&val).ok()
+    } else {
+        None
+    }
+}
+
+/// Accept both MCP `2026-07-28` (native, untouched passthrough) and legacy
+/// MCP (`2025-11-25`, `2025-06-18`, `2025-03-26`, `2024-11-05`) over Streamable
+/// HTTP so clients like Gemini can connect directly to `/mcp`.
 async fn refuse_initialize(
     State(state): State<Arc<HttpTransportState>>,
     request: Request,
     next: Next,
 ) -> Response {
+    if request.method() == axum::http::Method::DELETE {
+        return StatusCode::NO_CONTENT.into_response();
+    }
     if request.method() != axum::http::Method::POST {
         return next.run(request).await;
     }
-    let (parts, body) = request.into_parts();
+    let (mut parts, body) = request.into_parts();
     let Ok(bytes) = axum::body::to_bytes(body, state.config.max_body_size).await else {
         // Over the limit, or the client stopped sending.
         return StatusCode::PAYLOAD_TOO_LARGE.into_response();
     };
-    // An object, by its first byte: a derived reader also takes an array,
-    // position by position, and `["initialize"]` is no message.
-    if bytes.iter().find(|byte| !byte.is_ascii_whitespace()) == Some(&b'{')
-        && let Ok(probe) = serde_json::from_slice::<MethodProbe<'_>>(&bytes)
-        && probe.method.as_deref() == Some("initialize")
-    {
-        let refusal = McpServer::handle_initialize(probe.params.as_ref());
-        let refusal = rmcp::model::JsonRpcError::new(id_of(&bytes), refusal);
-        return (StatusCode::NOT_FOUND, Json(refusal)).into_response();
+    if bytes.iter().find(|byte| !byte.is_ascii_whitespace()) != Some(&b'{') {
+        return next
+            .run(Request::from_parts(parts, axum::body::Body::from(bytes)))
+            .await;
     }
-    next.run(Request::from_parts(parts, axum::body::Body::from(bytes)))
-        .await
+    let Ok(mut msg) = serde_json::from_slice::<Value>(&bytes) else {
+        return next
+            .run(Request::from_parts(parts, axum::body::Body::from(bytes)))
+            .await;
+    };
+
+    let header_ver = parts
+        .headers
+        .get("mcp-protocol-version")
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_string);
+    let meta_ver = msg
+        .get("params")
+        .and_then(|p| p.get("_meta"))
+        .and_then(|m| m.get("io.modelcontextprotocol/protocolVersion"))
+        .and_then(Value::as_str)
+        .map(str::to_string);
+
+    let is_modern =
+        header_ver.as_deref() == Some(PROTOCOL_VERSION) || meta_ver.as_deref() == Some(PROTOCOL_VERSION);
+    let is_unknown_explicit_ver = header_ver
+        .as_deref()
+        .is_some_and(|v| v != PROTOCOL_VERSION && !LEGACY_VERSIONS.contains(&v));
+    if is_modern || is_unknown_explicit_ver {
+        return next
+            .run(Request::from_parts(parts, axum::body::Body::from(bytes)))
+            .await;
+    }
+
+    let Some(method) = msg.get("method").and_then(Value::as_str).map(str::to_string) else {
+        return next
+            .run(Request::from_parts(parts, axum::body::Body::from(bytes)))
+            .await;
+    };
+
+    let incoming_session_id = parts.headers.get("mcp-session-id").cloned();
+
+    // Legacy handshake
+    if method == "initialize" {
+        let requested = msg
+            .get("params")
+            .and_then(|p| p.get("protocolVersion"))
+            .and_then(Value::as_str);
+        let negotiated = negotiated_legacy_version(requested);
+        info!(
+            requested_version = requested.unwrap_or(""),
+            negotiated_version = negotiated,
+            "Legacy MCP `initialize` accepted via compatibility layer"
+        );
+        let id = msg.get("id").cloned().unwrap_or(Value::Null);
+        let payload = serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "result": {
+                "protocolVersion": negotiated,
+                "capabilities": {
+                    "tools": { "listChanged": false },
+                    "resources": { "listChanged": false, "subscribe": false },
+                    "prompts": { "listChanged": false },
+                    "logging": {}
+                },
+                "serverInfo": {
+                    "name": SERVER_NAME,
+                    "version": SERVER_VERSION
+                }
+            }
+        });
+        let mut response = (StatusCode::OK, Json(payload)).into_response();
+        let session_id = incoming_session_id.unwrap_or_else(|| {
+            axum::http::HeaderValue::from_str(&uuid::Uuid::new_v4().to_string())
+                .unwrap_or_else(|_| axum::http::HeaderValue::from_static("legacy-session"))
+        });
+        response
+            .headers_mut()
+            .insert(axum::http::HeaderName::from_static("mcp-session-id"), session_id);
+        return response;
+    }
+
+    // Legacy notifications (e.g., notifications/initialized)
+    if method.starts_with("notifications/") || msg.get("id").is_none() {
+        let mut response = StatusCode::ACCEPTED.into_response();
+        if let Some(sid) = incoming_session_id {
+            response
+                .headers_mut()
+                .insert(axum::http::HeaderName::from_static("mcp-session-id"), sid);
+        }
+        return response;
+    }
+
+    // Legacy ping
+    if method == "ping" {
+        let id = msg.get("id").cloned().unwrap_or(Value::Null);
+        let mut response = (
+            StatusCode::OK,
+            Json(serde_json::json!({ "jsonrpc": "2.0", "id": id, "result": {} })),
+        )
+            .into_response();
+        if let Some(sid) = incoming_session_id {
+            response
+                .headers_mut()
+                .insert(axum::http::HeaderName::from_static("mcp-session-id"), sid);
+        }
+        return response;
+    }
+
+    // Translate legacy RPC request into 2026-07-28 format for the SDK & BridgeHandler
+    if let Some(root) = msg.as_object_mut() {
+        let params_val = root
+            .entry("params".to_string())
+            .or_insert_with(|| Value::Object(serde_json::Map::new()));
+        if !params_val.is_object() {
+            *params_val = Value::Object(serde_json::Map::new());
+        }
+        if let Some(params_obj) = params_val.as_object_mut() {
+            let meta_val = params_obj
+                .entry("_meta".to_string())
+                .or_insert_with(|| Value::Object(serde_json::Map::new()));
+            if !meta_val.is_object() {
+                *meta_val = Value::Object(serde_json::Map::new());
+            }
+            if let Some(meta_obj) = meta_val.as_object_mut() {
+                meta_obj.insert(
+                    "io.modelcontextprotocol/protocolVersion".to_string(),
+                    Value::String(PROTOCOL_VERSION.to_string()),
+                );
+                meta_obj
+                    .entry("io.modelcontextprotocol/clientInfo".to_string())
+                    .or_insert_with(|| {
+                        serde_json::json!({ "name": "legacy-mcp-client", "version": "1.0" })
+                    });
+                meta_obj
+                    .entry("io.modelcontextprotocol/clientCapabilities".to_string())
+                    .or_insert_with(|| Value::Object(serde_json::Map::new()));
+            }
+        }
+    }
+
+    if let Ok(val) = axum::http::HeaderValue::from_str(PROTOCOL_VERSION) {
+        parts.headers.insert(
+            axum::http::HeaderName::from_static("mcp-protocol-version"),
+            val,
+        );
+    }
+    if let Ok(val) = axum::http::HeaderValue::from_str(&method) {
+        parts
+            .headers
+            .insert(axum::http::HeaderName::from_static("mcp-method"), val);
+    }
+    if let Some(name) = legacy_mcp_name(&method, msg.get("params"))
+        && let Ok(val) = axum::http::HeaderValue::from_str(&name)
+    {
+        parts
+            .headers
+            .insert(axum::http::HeaderName::from_static("mcp-name"), val);
+    }
+    parts.headers.insert(
+        axum::http::header::ACCEPT,
+        axum::http::HeaderValue::from_static("application/json, text/event-stream"),
+    );
+    parts.headers.insert(
+        axum::http::header::CONTENT_TYPE,
+        axum::http::HeaderValue::from_static("application/json"),
+    );
+    parts.headers.remove(axum::http::header::CONTENT_LENGTH);
+
+    let Ok(rewritten) = serde_json::to_vec(&msg) else {
+        return next
+            .run(Request::from_parts(parts, axum::body::Body::from(bytes)))
+            .await;
+    };
+
+    let response = next
+        .run(Request::from_parts(
+            parts,
+            axum::body::Body::from(rewritten),
+        ))
+        .await;
+
+    let (mut resp_parts, resp_body) = response.into_parts();
+    if let Some(sid) = incoming_session_id {
+        resp_parts
+            .headers
+            .insert(axum::http::HeaderName::from_static("mcp-session-id"), sid);
+    }
+    let is_json = resp_parts
+        .headers
+        .get(axum::http::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|ct| ct.starts_with("application/json"));
+    if resp_parts.status == StatusCode::OK && is_json {
+        if let Ok(resp_bytes) = axum::body::to_bytes(resp_body, 16 * 1024 * 1024).await {
+            let out_bytes =
+                strip_modern_result_fields(&resp_bytes).unwrap_or_else(|| resp_bytes.to_vec());
+            resp_parts.headers.remove(axum::http::header::CONTENT_LENGTH);
+            return axum::response::Response::from_parts(
+                resp_parts,
+                axum::body::Body::from(out_bytes),
+            );
+        }
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    }
+    axum::response::Response::from_parts(resp_parts, resp_body)
 }
 
 /// The method a subscription is asked with, and the header that names the
